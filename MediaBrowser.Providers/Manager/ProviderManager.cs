@@ -91,6 +91,9 @@ namespace MediaBrowser.Providers.Manager
         private bool _isProcessingRefreshQueue;
         private bool _disposed;
 
+        // The entry the queue processor is refreshing now, and the source that cancels it; guarded by _refreshQueueLock.
+        private (Guid ItemId, CancellationTokenSource Cancellation)? _currentRefresh;
+
         /// <summary>
         /// Initializes a new instance of the <see cref="ProviderManager"/> class.
         /// </summary>
@@ -1064,6 +1067,34 @@ namespace MediaBrowser.Providers.Manager
         }
 
         /// <inheritdoc/>
+        public bool CancelRefresh(Guid itemId)
+        {
+            lock (_refreshQueueLock)
+            {
+                var wasQueued = false;
+                while (_refreshQueue.Remove((itemId, null!), out _, out _, RefreshQueueItemIdComparer.Instance))
+                {
+                    wasQueued = true;
+                }
+
+                var isRefreshing = _currentRefresh is { } current && current.ItemId.Equals(itemId);
+                if (isRefreshing)
+                {
+                    // CancelAsync, so the refresh unwinds and the queue moves on on the thread pool, not on the
+                    // caller's thread inside this lock. Under the lock, the processor can't dispose the source first.
+                    _ = _currentRefresh!.Value.Cancellation.CancelAsync();
+                }
+
+                if (wasQueued || isRefreshing)
+                {
+                    _logger.LogInformation("Cancelled the refresh of {ItemId:N} ({Where})", itemId, isRefreshing ? "running" : "queued");
+                }
+
+                return wasQueued || isRefreshing;
+            }
+        }
+
+        /// <inheritdoc/>
         public void OnRefreshStart(BaseItem item)
         {
             _logger.LogDebug("OnRefreshStart {Item:N}", item.Id);
@@ -1183,9 +1214,12 @@ namespace MediaBrowser.Providers.Manager
             while (true)
             {
                 (Guid ItemId, MetadataRefreshOptions RefreshOptions) refreshItem;
+                CancellationTokenSource refreshCancellation;
 
                 // Dequeueing and standing down happen under one lock, otherwise a refresh queued
                 // just after the queue ran dry would see a processor that has already stopped.
+                // The entry becomes the current refresh under the same lock, so CancelRefresh
+                // always finds it either still queued or running.
                 lock (_refreshQueueLock)
                 {
                     if (_disposed
@@ -1195,6 +1229,9 @@ namespace MediaBrowser.Providers.Manager
                         _isProcessingRefreshQueue = false;
                         break;
                     }
+
+                    refreshCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                    _currentRefresh = (refreshItem.ItemId, refreshCancellation);
                 }
 
                 try
@@ -1206,8 +1243,8 @@ namespace MediaBrowser.Providers.Manager
                     }
 
                     var task = item is MusicArtist artist
-                        ? RefreshArtist(artist, refreshItem.RefreshOptions, cancellationToken)
-                        : RefreshItem(item, refreshItem.RefreshOptions, cancellationToken);
+                        ? RefreshArtist(artist, refreshItem.RefreshOptions, refreshCancellation.Token)
+                        : RefreshItem(item, refreshItem.RefreshOptions, refreshCancellation.Token);
 
                     await task.ConfigureAwait(false);
                 }
@@ -1216,11 +1253,26 @@ namespace MediaBrowser.Providers.Manager
                     // Shutting down: the next pass sees the token and stands the processor down.
                     continue;
                 }
+                catch (OperationCanceledException) when (refreshCancellation.IsCancellationRequested)
+                {
+                    // CancelRefresh stopped this one (e.g. a library scan cancelled from the dashboard);
+                    // the queue carries on with the next item.
+                    _logger.LogDebug("Refresh of {ItemId:N} stopped after its cancel", refreshItem.ItemId);
+                }
                 catch (Exception ex)
                 {
                     // Includes a provider that cancelled for its own reasons, such as an HTTP
                     // timeout, which must not stop the queue draining.
                     _logger.LogError(ex, "Error refreshing item");
+                }
+                finally
+                {
+                    lock (_refreshQueueLock)
+                    {
+                        _currentRefresh = null;
+                    }
+
+                    refreshCancellation.Dispose();
                 }
             }
 
@@ -1367,5 +1419,19 @@ namespace MediaBrowser.Providers.Manager
             string ItemTypeName,
             bool IncludeDisabled,
             bool ForceEnableInternetMetadata);
+
+        /// <summary>
+        /// Matches refresh queue entries by item id alone, whatever options they were queued with.
+        /// </summary>
+        private sealed class RefreshQueueItemIdComparer : IEqualityComparer<(Guid ItemId, MetadataRefreshOptions RefreshOptions)>
+        {
+            public static readonly RefreshQueueItemIdComparer Instance = new();
+
+            public bool Equals((Guid ItemId, MetadataRefreshOptions RefreshOptions) x, (Guid ItemId, MetadataRefreshOptions RefreshOptions) y)
+                => x.ItemId.Equals(y.ItemId);
+
+            public int GetHashCode((Guid ItemId, MetadataRefreshOptions RefreshOptions) obj)
+                => obj.ItemId.GetHashCode();
+        }
     }
 }

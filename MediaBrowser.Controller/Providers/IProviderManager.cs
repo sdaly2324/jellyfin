@@ -222,6 +222,14 @@ namespace MediaBrowser.Controller.Providers
 
         HashSet<Guid> GetRefreshQueue();
 
+        /// <summary>
+        /// Cancels an item's refresh from the refresh queue: every queued entry for it is removed, and the
+        /// refresh running for it now, if any, is cancelled. The queue then carries on with the next item.
+        /// </summary>
+        /// <param name="itemId">The id of the item, e.g. a library.</param>
+        /// <returns><c>true</c> if the item was queued or refreshing; <c>false</c> if there was nothing to cancel.</returns>
+        bool CancelRefresh(Guid itemId);
+
         void OnRefreshStart(BaseItem item);
 
         void OnRefreshProgress(BaseItem item, double progress);

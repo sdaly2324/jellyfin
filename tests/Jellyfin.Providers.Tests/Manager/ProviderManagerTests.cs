@@ -5,6 +5,7 @@ using System.Linq;
 using System.Net.Http;
 using System.Runtime.CompilerServices;
 using System.Threading;
+using System.Threading.Channels;
 using System.Threading.Tasks;
 using MediaBrowser.Controller;
 using MediaBrowser.Controller.BaseItemManager;
@@ -488,6 +489,112 @@ namespace Jellyfin.Providers.Tests.Manager
             Assert.Equal(ItemCount - 1, processed.Count);
         }
 
+        [Fact]
+        public async Task CancelRefresh_ItemRefreshing_CancelsItsRefresh()
+        {
+            using var harness = new RefreshQueueHarness();
+            var library = harness.AddBlockingItem();
+
+            harness.Queue(library.Id);
+            var refresh = await harness.NextRefreshAsync();
+
+            Assert.True(harness.ProviderManager.CancelRefresh(library.Id));
+            await refresh.Cancelled.Task.WaitAsync(RefreshQueueHarness.Timeout, TestContext.Current.CancellationToken);
+            Assert.Equal(library.Id, refresh.ItemId);
+        }
+
+        [Fact]
+        public async Task CancelRefresh_ItemRefreshing_KeepsDrainingTheQueue()
+        {
+            using var harness = new RefreshQueueHarness();
+            var library = harness.AddBlockingItem();
+            var next = Guid.NewGuid();
+
+            harness.Queue(library.Id);
+            await harness.NextRefreshAsync();
+            harness.Queue(next);
+
+            Assert.True(harness.ProviderManager.CancelRefresh(library.Id));
+            await harness.DrainedAsync(next);
+            Assert.Empty(harness.ProviderManager.GetRefreshQueue());
+        }
+
+        [Fact]
+        public async Task CancelRefresh_ItemQueued_RemovesEveryEntryWithoutRefreshingIt()
+        {
+            using var harness = new RefreshQueueHarness();
+            var running = harness.AddBlockingItem();
+            var queued = Guid.NewGuid();
+            var sentinel = Guid.NewGuid();
+
+            harness.Queue(running.Id);
+            await harness.NextRefreshAsync();
+            harness.Queue(queued);
+            harness.Queue(queued);
+
+            Assert.True(harness.ProviderManager.CancelRefresh(queued));
+            Assert.Empty(harness.ProviderManager.GetRefreshQueue());
+
+            // Let the queue run on to a sentinel queued after: had the cancelled entries survived,
+            // they would have drained before it.
+            harness.Queue(sentinel);
+            Assert.True(harness.ProviderManager.CancelRefresh(running.Id));
+            await harness.DrainedAsync(sentinel);
+            Assert.DoesNotContain(queued, harness.Drained);
+        }
+
+        [Fact]
+        public void CancelRefresh_NothingQueuedOrRefreshing_ReturnsFalse()
+        {
+            using var harness = new RefreshQueueHarness();
+
+            Assert.False(harness.ProviderManager.CancelRefresh(Guid.NewGuid()));
+        }
+
+        [Fact]
+        public async Task CancelRefresh_OtherItemRefreshing_ReturnsFalseAndLeavesItRunning()
+        {
+            using var harness = new RefreshQueueHarness();
+            var library = harness.AddBlockingItem();
+
+            harness.Queue(library.Id);
+            var refresh = await harness.NextRefreshAsync();
+
+            Assert.False(harness.ProviderManager.CancelRefresh(Guid.NewGuid()));
+            Assert.False(refresh.Token.IsCancellationRequested);
+        }
+
+        [Fact]
+        public async Task CancelRefresh_ItemQueuedAgainAfterCancel_RefreshesWithAFreshToken()
+        {
+            using var harness = new RefreshQueueHarness();
+            var library = harness.AddBlockingItem();
+
+            harness.Queue(library.Id);
+            var first = await harness.NextRefreshAsync();
+            harness.ProviderManager.CancelRefresh(library.Id);
+            await first.Cancelled.Task.WaitAsync(RefreshQueueHarness.Timeout, TestContext.Current.CancellationToken);
+
+            harness.Queue(library.Id);
+            var second = await harness.NextRefreshAsync();
+
+            Assert.False(second.Token.IsCancellationRequested);
+        }
+
+        [Fact]
+        public async Task Dispose_WhileRefreshing_CancelsTheRefresh()
+        {
+            using var harness = new RefreshQueueHarness();
+            var library = harness.AddBlockingItem();
+
+            harness.Queue(library.Id);
+            var refresh = await harness.NextRefreshAsync();
+
+            harness.ProviderManager.Dispose();
+
+            await refresh.Cancelled.Task.WaitAsync(RefreshQueueHarness.Timeout, TestContext.Current.CancellationToken);
+        }
+
         private static void GetMetadataProviders_CanRefreshMetadata_Tester(
             string providerType,
             bool expected,
@@ -717,6 +824,112 @@ namespace Jellyfin.Providers.Tests.Manager
             externalUrlProviders ??= Array.Empty<IExternalUrlProvider>();
 
             providerManager.AddParts(imageProviders, metadataServices, metadataProviders, metadataSavers, externalIds, externalUrlProviders);
+        }
+
+        /// <summary>
+        /// A provider manager with a refresh queue to drive: a refresh of an item from
+        /// <see cref="AddBlockingItem"/> runs until its token is cancelled, and any other queued id
+        /// drains at once and lands in <see cref="Drained"/>.
+        /// </summary>
+        private sealed class RefreshQueueHarness : IDisposable
+        {
+            public static readonly TimeSpan Timeout = TimeSpan.FromSeconds(30);
+
+            private readonly IProviderManager _previousProviderManager;
+            private readonly ConcurrentDictionary<Guid, BaseItem> _blockingItems = new();
+            private readonly ConcurrentDictionary<Guid, TaskCompletionSource> _drained = new();
+            private readonly Channel<BlockedRefresh> _refreshes = Channel.CreateUnbounded<BlockedRefresh>();
+
+            public RefreshQueueHarness()
+            {
+                var libraryManager = new Mock<ILibraryManager>();
+                libraryManager.Setup(i => i.GetItemById(It.IsAny<Guid>()))
+                    .Returns((Guid id) =>
+                    {
+                        if (_blockingItems.TryGetValue(id, out var item))
+                        {
+                            return item;
+                        }
+
+                        Drained.Add(id);
+                        DrainSignal(id).TrySetResult();
+                        return null;
+                    });
+
+                var metadataService = new Mock<IMetadataService>();
+                metadataService.Setup(i => i.CanRefreshPrimary(It.IsAny<Type>())).Returns(true);
+                metadataService.Setup(i => i.RefreshMetadata(It.IsAny<BaseItem>(), It.IsAny<MetadataRefreshOptions>(), It.IsAny<CancellationToken>()))
+                    .Returns(async (BaseItem item, MetadataRefreshOptions _, CancellationToken token) =>
+                    {
+                        var refresh = new BlockedRefresh(item.Id, token);
+                        _refreshes.Writer.TryWrite(refresh);
+                        try
+                        {
+                            await Task.Delay(System.Threading.Timeout.Infinite, token);
+                        }
+                        catch (OperationCanceledException)
+                        {
+                            refresh.Cancelled.TrySetResult();
+                            throw;
+                        }
+
+                        return ItemUpdateType.None;
+                    });
+
+                ProviderManager = GetProviderManager(libraryManager: libraryManager.Object);
+                AddParts(ProviderManager, metadataServices: new[] { metadataService.Object });
+
+                // BaseItem.RefreshMetadata reaches the provider manager through this static.
+                _previousProviderManager = BaseItem.ProviderManager;
+                BaseItem.ProviderManager = ProviderManager;
+            }
+
+            public ProviderManager ProviderManager { get; }
+
+            public ConcurrentBag<Guid> Drained { get; } = new();
+
+            public BaseItem AddBlockingItem()
+            {
+                var item = new MetadataTestItem { Id = Guid.NewGuid() };
+                _blockingItems[item.Id] = item;
+                return item;
+            }
+
+            public void Queue(Guid itemId)
+            {
+                ProviderManager.QueueRefresh(itemId, new MetadataRefreshOptions(Mock.Of<IDirectoryService>()), RefreshPriority.Normal);
+            }
+
+            public async Task<BlockedRefresh> NextRefreshAsync()
+            {
+                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+                timeout.CancelAfter(Timeout);
+                return await _refreshes.Reader.ReadAsync(timeout.Token);
+            }
+
+            public Task DrainedAsync(Guid itemId)
+            {
+                return DrainSignal(itemId).Task.WaitAsync(Timeout, TestContext.Current.CancellationToken);
+            }
+
+            public void Dispose()
+            {
+                ProviderManager.Dispose();
+                BaseItem.ProviderManager = _previousProviderManager;
+            }
+
+            private TaskCompletionSource DrainSignal(Guid itemId)
+            {
+                return _drained.GetOrAdd(itemId, _ => new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously));
+            }
+        }
+
+        /// <summary>
+        /// One refresh the harness is holding: the item, the token it was given, and whether that token cancelled it.
+        /// </summary>
+        private sealed record BlockedRefresh(Guid ItemId, CancellationToken Token)
+        {
+            public TaskCompletionSource Cancelled { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         }
 
         /// <summary>
