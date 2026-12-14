@@ -110,9 +110,11 @@ namespace Jellyfin.Server
             AppDomain.CurrentDomain.UnhandledException += (_, e)
                 => _logger.LogCritical((Exception)e.ExceptionObject, "Unhandled Exception");
 
+            var entryAssembly = Assembly.GetEntryAssembly()!;
             _logger.LogInformation(
-                "Jellyfin version: {Version}",
-                Assembly.GetEntryAssembly()!.GetName().Version!.ToString(3));
+                "Jellyfin version: {Version} (fork build {ForkVersion})",
+                entryAssembly.GetName().Version!.ToString(3),
+                entryAssembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion);
 
             StartupHelpers.LogEnvironmentInfo(_logger, appPaths);
 
