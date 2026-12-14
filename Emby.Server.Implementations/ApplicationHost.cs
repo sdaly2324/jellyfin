@@ -246,6 +246,10 @@ namespace Emby.Server.Implementations
         /// <inheritdoc />
         public string ApplicationVersionString { get; }
 
+        /// <inheritdoc />
+        public string ApplicationInformationalVersion { get; } =
+            Assembly.GetEntryAssembly()?.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
+
         /// <summary>
         /// Gets the current application user agent.
         /// </summary>

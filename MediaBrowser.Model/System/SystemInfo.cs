@@ -29,6 +29,13 @@ public class SystemInfo : PublicSystemInfo
     public string OperatingSystemDisplayName { get; set; } = string.Empty;
 
     /// <summary>
+    /// Gets or sets the fork build's version stamp, for display only (Sean's fork).
+    /// </summary>
+    /// <value>The server's AssemblyInformationalVersion, e.g. <c>12.4.0-sean.2</c>; null on a stock build.
+    /// Clients compare <see cref="PublicSystemInfo.Version"/>, which stays upstream's.</value>
+    public string InformationalVersion { get; set; }
+
+    /// <summary>
     /// Gets or sets the package name.
     /// </summary>
     /// <value>The value of the '-package' command line argument.</value>

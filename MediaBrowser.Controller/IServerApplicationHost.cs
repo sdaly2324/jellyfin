@@ -39,6 +39,14 @@ namespace MediaBrowser.Controller
         string FriendlyName { get; }
 
         /// <summary>
+        /// Gets the fork build's version stamp, for display only (Sean's fork).
+        /// </summary>
+        /// <value>The entry assembly's AssemblyInformationalVersion, e.g. <c>12.4.0-sean.2</c>; null on a stock build.</value>
+#nullable enable
+        string? ApplicationInformationalVersion { get; }
+#nullable disable
+
+        /// <summary>
         /// Gets or sets the path to the backup archive used to restore upon restart.
         /// </summary>
         string RestoreBackupPath { get; set; }
