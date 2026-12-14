@@ -16,9 +16,10 @@ using System.Runtime.InteropServices;
 [assembly: AssemblyCulture("")]
 [assembly: NeutralResourcesLanguage("en")]
 
-// Sean's fork build, <upstream version>-sean.<n>. Display only (the exe's Product version and the startup log line):
-// the server version that clients, plugins and migrations compare stays upstream's, in SharedVersion.cs.
-[assembly: AssemblyInformationalVersion("12.4.0-sean.1")]
+// Sean's fork build, <upstream version>-sean.<n>. Display only (the exe's Product version, the startup log line, and
+// /System/Info InformationalVersion, which the Dashboard shows): the server version that clients, plugins and
+// migrations compare stays upstream's, in SharedVersion.cs.
+[assembly: AssemblyInformationalVersion("12.4.0-sean.2")]
 
 // Setting ComVisible to false makes the types in this assembly not visible
 // to COM components.  If you need to access a type in this assembly from
