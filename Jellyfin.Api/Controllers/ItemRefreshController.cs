@@ -124,8 +124,10 @@ public class ItemRefreshController : BaseJellyfinApiController
         // A library that shows progress without being in the refresh queue is being scanned by
         // "Scan All Libraries", which can only be stopped as a whole. (A library both queued and
         // scanned by it loses its queue entry above; a second cancel then stops Scan All.)
-        if (_providerManager.GetRefreshProgress(itemId) is not null
-            && _libraryManager.GetItemById(itemId) is CollectionFolder)
+        // Asked of the library itself, as its progress bar is: Scan All records progress under the
+        // library's folders on disk, never under the library's own id.
+        if (_libraryManager.GetItemById(itemId) is CollectionFolder library
+            && library.GetRefreshProgress() is not null)
         {
             var scanAllLibraries = _taskManager.ScheduledTasks.FirstOrDefault(task =>
                 task.State == TaskState.Running

@@ -11,17 +11,26 @@ using Xunit;
 
 namespace Jellyfin.Api.Tests.Controllers;
 
-public sealed class ItemRefreshControllerTests
+[Collection("LibraryManagerTests")]
+public sealed class ItemRefreshControllerTests : IDisposable
 {
     private const string ScanAllLibrariesKey = "RefreshLibrary";
 
     private readonly Mock<ILibraryManager> _libraryManager = new();
     private readonly Mock<IProviderManager> _providerManager = new();
     private readonly Mock<ITaskManager> _taskManager = new();
+    private readonly ILibraryManager? _previousLibraryManager;
+    private readonly IProviderManager? _previousProviderManager;
     private readonly ItemRefreshController _subject;
 
     public ItemRefreshControllerTests()
     {
+        // A library reads its scan progress through BaseItem's process-wide statics; restored in Dispose.
+        _previousLibraryManager = BaseItem.LibraryManager;
+        _previousProviderManager = BaseItem.ProviderManager;
+        BaseItem.LibraryManager = _libraryManager.Object;
+        BaseItem.ProviderManager = _providerManager.Object;
+
         _taskManager.Setup(i => i.ScheduledTasks).Returns(Array.Empty<IScheduledTaskWorker>());
 
         _subject = new ItemRefreshController(
@@ -29,6 +38,12 @@ public sealed class ItemRefreshControllerTests
             _providerManager.Object,
             Mock.Of<IFileSystem>(),
             _taskManager.Object);
+    }
+
+    public void Dispose()
+    {
+        BaseItem.LibraryManager = _previousLibraryManager!;
+        BaseItem.ProviderManager = _previousProviderManager!;
     }
 
     [Fact]
@@ -106,11 +121,34 @@ public sealed class ItemRefreshControllerTests
         _taskManager.Verify(i => i.Cancel(It.IsAny<IScheduledTaskWorker>()), Times.Never);
     }
 
+    [Fact]
+    public void CancelRefresh_LibraryWithSeveralFoldersOneScanning_CancelsTheScanAllTask()
+    {
+        var library = AddLibrary(refreshProgress: null);
+        var scanningFolder = new Folder { Id = Guid.NewGuid() };
+        _libraryManager.Setup(i => i.GetItemById(scanningFolder.Id)).Returns(scanningFolder);
+        _providerManager.Setup(i => i.GetRefreshProgress(scanningFolder.Id)).Returns(10);
+        library.PhysicalFolderIds = [.. library.PhysicalFolderIds, scanningFolder.Id];
+        var scanAll = AddScanAllTask(TaskState.Running);
+
+        var result = _subject.CancelRefresh(library.Id);
+
+        Assert.IsType<NoContentResult>(result);
+        _taskManager.Verify(i => i.Cancel(scanAll), Times.Once);
+    }
+
+    // A library as Scan All scans it: the progress is recorded under the library's folder on disk (one of its
+    // PhysicalFolderIds), never under the library's own id - CollectionFolder.GetRefreshProgress averages its
+    // folders'. Tests that faked progress under the library's id passed while the live cancel answered 404
+    // (2026-12-16).
     private CollectionFolder AddLibrary(double? refreshProgress)
     {
-        var library = new CollectionFolder { Id = Guid.NewGuid() };
+        var physicalFolder = new Folder { Id = Guid.NewGuid() };
+        _libraryManager.Setup(i => i.GetItemById(physicalFolder.Id)).Returns(physicalFolder);
+        _providerManager.Setup(i => i.GetRefreshProgress(physicalFolder.Id)).Returns(refreshProgress);
+
+        var library = new CollectionFolder { Id = Guid.NewGuid(), PhysicalFolderIds = [physicalFolder.Id] };
         _libraryManager.Setup(i => i.GetItemById(library.Id)).Returns(library);
-        _providerManager.Setup(i => i.GetRefreshProgress(library.Id)).Returns(refreshProgress);
         return library;
     }
 
