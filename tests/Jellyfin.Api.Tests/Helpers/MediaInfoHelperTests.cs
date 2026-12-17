@@ -343,6 +343,25 @@ namespace Jellyfin.Api.Tests.Helpers
             Assert.Equal(LocalPath, sharedLiveSource.Path);
         }
 
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public async Task GetPlaybackInfo_PreferHearingImpairedSubtitles_PassedToMediaSourceManager(bool preferHearingImpairedSubtitles)
+        {
+            var mediaSourceManager = new Mock<IMediaSourceManager>();
+            mediaSourceManager
+                .Setup(x => x.GetPlaybackMediaSources(It.IsAny<BaseItem>(), It.IsAny<User>(), true, true, It.IsAny<bool>(), It.IsAny<CancellationToken>()))
+                .ReturnsAsync(new[] { new MediaSourceInfo { Id = "source" } });
+
+            var helper = CreateHelper(mediaSourceManager: mediaSourceManager.Object);
+
+            await helper.GetPlaybackInfo(new Movie(), null, Mock.Of<HttpRequest>(), preferHearingImpairedSubtitles: preferHearingImpairedSubtitles).ConfigureAwait(true);
+
+            mediaSourceManager.Verify(
+                x => x.GetPlaybackMediaSources(It.IsAny<BaseItem>(), It.IsAny<User>(), true, true, preferHearingImpairedSubtitles, It.IsAny<CancellationToken>()),
+                Times.Once);
+        }
+
         [Fact]
         public async Task GetPlaybackInfo_AutoOpenLiveStreamFlow_MergedOpenedSourceHasRewrittenPath()
         {
@@ -376,7 +395,7 @@ namespace Jellyfin.Api.Tests.Helpers
 
             var mediaSourceManager = new Mock<IMediaSourceManager>();
             mediaSourceManager
-                .Setup(x => x.GetPlaybackMediaSources(It.IsAny<BaseItem>(), It.IsAny<User>(), true, true, It.IsAny<CancellationToken>()))
+                .Setup(x => x.GetPlaybackMediaSources(It.IsAny<BaseItem>(), It.IsAny<User>(), true, true, false, It.IsAny<CancellationToken>()))
                 .ReturnsAsync(new[] { requiresOpeningSource });
             mediaSourceManager
                 .Setup(x => x.OpenLiveStream(It.IsAny<LiveStreamRequest>(), It.IsAny<CancellationToken>()))

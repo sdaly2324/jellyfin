@@ -87,4 +87,11 @@ public class PlaybackInfoDto
     /// Gets or sets a value indicating whether always burn in subtitles when transcoding.
     /// </summary>
     public bool? AlwaysBurnInSubtitleWhenTranscoding { get; set; }
+
+    /// <summary>
+    /// Gets or sets a value indicating whether the device prefers hearing impaired (SDH) subtitles: the default full
+    /// subtitle becomes the hearing impaired track of the same language when there is one. A setting of this device,
+    /// sent with each request like <see cref="AlwaysBurnInSubtitleWhenTranscoding"/> (fork, sean).
+    /// </summary>
+    public bool? PreferHearingImpairedSubtitles { get; set; }
 }

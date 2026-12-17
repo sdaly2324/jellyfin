@@ -64,6 +64,18 @@ namespace MediaBrowser.Controller.Library
         Task<IReadOnlyList<MediaSourceInfo>> GetPlaybackMediaSources(BaseItem item, User user, bool allowMediaProbe, bool enablePathSubstitution, CancellationToken cancellationToken);
 
         /// <summary>
+        /// Gets the playback media sources, with the device's subtitle preference applied to their default subtitle.
+        /// </summary>
+        /// <param name="item">Item to use.</param>
+        /// <param name="user">User to use for operation.</param>
+        /// <param name="allowMediaProbe">Option to allow media probe.</param>
+        /// <param name="enablePathSubstitution">Option to enable path substitution.</param>
+        /// <param name="preferHearingImpairedSubtitles">Whether the device prefers hearing impaired (SDH) subtitles over regular ones of the same language.</param>
+        /// <param name="cancellationToken">CancellationToken to use for operation.</param>
+        /// <returns>List of media sources wrapped in an awaitable task.</returns>
+        Task<IReadOnlyList<MediaSourceInfo>> GetPlaybackMediaSources(BaseItem item, User user, bool allowMediaProbe, bool enablePathSubstitution, bool preferHearingImpairedSubtitles, CancellationToken cancellationToken);
+
+        /// <summary>
         /// Gets the static media sources.
         /// </summary>
         /// <param name="item">Item to use.</param>

@@ -32,7 +32,8 @@ namespace Emby.Server.Implementations.Library
             IEnumerable<MediaStream> streams,
             IReadOnlyList<string> preferredLanguages,
             SubtitlePlaybackMode mode,
-            string audioTrackLanguage)
+            string audioTrackLanguage,
+            bool preferHearingImpaired = false)
         {
             if (mode == SubtitlePlaybackMode.None)
             {
@@ -83,8 +84,29 @@ namespace Emby.Server.Implementations.Library
                 stream = BehaviorOnlyForced(sortedStreams, preferredLanguages).FirstOrDefault();
             }
 
+            if (preferHearingImpaired && stream is not null)
+            {
+                stream = HearingImpairedAlternative(stream, sortedStreams) ?? stream;
+            }
+
             return stream?.Index;
         }
+
+        // Fork (sean): the per-device "Prefer SDH subtitles" setting. A full (non-forced) track that is not for the hearing
+        // impaired gives way to one that is, in the same language. Forced tracks only carry foreign-language parts,
+        // so they are never swapped; the language and mode the user chose still decide which language plays.
+        private static MediaStream? HearingImpairedAlternative(MediaStream stream, IEnumerable<MediaStream> candidates)
+        {
+            if (stream.IsForced || stream.IsHearingImpaired)
+            {
+                return null;
+            }
+
+            return candidates.FirstOrDefault(x => IsFullHearingImpairedTrackOf(x, stream.Language));
+        }
+
+        private static bool IsFullHearingImpairedTrackOf(MediaStream stream, string language)
+            => stream.IsHearingImpaired && !stream.IsForced && string.Equals(stream.Language, language, StringComparison.OrdinalIgnoreCase);
 
         private static IEnumerable<MediaStream> GetSortedStreams(IEnumerable<MediaStream> streams, MediaStreamType type, IReadOnlyList<string> languagePreferences)
         {
@@ -98,7 +120,8 @@ namespace Emby.Server.Implementations.Library
             IReadOnlyList<MediaStream> streams,
             IReadOnlyList<string> preferredLanguages,
             SubtitlePlaybackMode mode,
-            string audioTrackLanguage)
+            string audioTrackLanguage,
+            bool preferHearingImpaired = false)
         {
             if (mode == SubtitlePlaybackMode.None)
             {
@@ -149,7 +172,35 @@ namespace Emby.Server.Implementations.Library
             {
                 stream.Score = GetStreamScore(stream, preferredLanguages);
             }
+
+            if (preferHearingImpaired)
+            {
+                RaiseHearingImpairedScores(filteredStreams);
+            }
         }
+
+        // Fork (sean): StreamBuilder picks among the top-scored subtitles by itself when the client sends no index, and
+        // would undo the hearing impaired pick of GetDefaultSubtitleStreamIndex. So each full hearing impaired track
+        // scores one above the best full track of its language. Score digits are 1 or 2, so +1 never carries into
+        // the language digit: a better language still wins.
+        private static void RaiseHearingImpairedScores(List<MediaStream> scoredStreams)
+        {
+            // Best scores are taken before any is raised, so two hearing impaired tracks of a language tie on top.
+            var raisedScores = scoredStreams
+                .Where(s => s.IsHearingImpaired && !s.IsForced)
+                .Select(s => (Stream: s, Score: BestFullTrackScore(scoredStreams, s.Language) + 1))
+                .ToList();
+
+            foreach (var (stream, score) in raisedScores)
+            {
+                stream.Score = score;
+            }
+        }
+
+        private static int BestFullTrackScore(IEnumerable<MediaStream> scoredStreams, string language)
+            => scoredStreams
+                .Where(s => !s.IsForced && string.Equals(s.Language, language, StringComparison.OrdinalIgnoreCase))
+                .Max(s => s.Score ?? 0);
 
         private static bool MatchesPreferredLanguage(string language, IReadOnlyList<string> preferredLanguages)
         {

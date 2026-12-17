@@ -174,9 +174,12 @@ namespace Emby.Server.Implementations.Library
             });
         }
 
-        public async Task<IReadOnlyList<MediaSourceInfo>> GetPlaybackMediaSources(BaseItem item, User user, bool allowMediaProbe, bool enablePathSubstitution, CancellationToken cancellationToken)
+        public Task<IReadOnlyList<MediaSourceInfo>> GetPlaybackMediaSources(BaseItem item, User user, bool allowMediaProbe, bool enablePathSubstitution, CancellationToken cancellationToken)
+            => GetPlaybackMediaSources(item, user, allowMediaProbe, enablePathSubstitution, false, cancellationToken);
+
+        public async Task<IReadOnlyList<MediaSourceInfo>> GetPlaybackMediaSources(BaseItem item, User user, bool allowMediaProbe, bool enablePathSubstitution, bool preferHearingImpairedSubtitles, CancellationToken cancellationToken)
         {
-            var mediaSources = GetStaticMediaSources(item, enablePathSubstitution, user);
+            var mediaSources = GetStaticMediaSources(item, enablePathSubstitution, user, preferHearingImpairedSubtitles);
             ResolveSymlinkPaths(mediaSources, enablePathSubstitution);
 
             // If file is strm or main media stream is missing, force a metadata refresh with remote probing
@@ -193,7 +196,7 @@ namespace Emby.Server.Implementations.Library
                     },
                     cancellationToken).ConfigureAwait(false);
 
-                mediaSources = GetStaticMediaSources(item, enablePathSubstitution, user);
+                mediaSources = GetStaticMediaSources(item, enablePathSubstitution, user, preferHearingImpairedSubtitles);
                 ResolveSymlinkPaths(mediaSources, enablePathSubstitution);
             }
 
@@ -213,7 +216,7 @@ namespace Emby.Server.Implementations.Library
 
                 if (user is not null)
                 {
-                    SetDefaultAudioAndSubtitleStreamIndices(item, source, user);
+                    SetDefaultAudioAndSubtitleStreamIndices(item, source, user, preferHearingImpairedSubtitles);
 
                     if (item.MediaType == MediaType.Audio)
                     {
@@ -381,6 +384,9 @@ namespace Emby.Server.Implementations.Library
         }
 
         public IReadOnlyList<MediaSourceInfo> GetStaticMediaSources(BaseItem item, bool enablePathSubstitution, User user = null)
+            => GetStaticMediaSources(item, enablePathSubstitution, user, false);
+
+        private IReadOnlyList<MediaSourceInfo> GetStaticMediaSources(BaseItem item, bool enablePathSubstitution, User user, bool preferHearingImpairedSubtitles)
         {
             ArgumentNullException.ThrowIfNull(item);
 
@@ -404,7 +410,7 @@ namespace Emby.Server.Implementations.Library
 
                 foreach (var source in sources)
                 {
-                    SetDefaultAudioAndSubtitleStreamIndices(item, source, user);
+                    SetDefaultAudioAndSubtitleStreamIndices(item, source, user, preferHearingImpairedSubtitles);
 
                     if (item.MediaType == MediaType.Audio)
                     {
@@ -490,7 +496,7 @@ namespace Emby.Server.Implementations.Library
             return [language];
         }
 
-        private void SetDefaultSubtitleStreamIndex(MediaSourceInfo source, UserItemData userData, User user, bool allowRememberingSelection)
+        private void SetDefaultSubtitleStreamIndex(MediaSourceInfo source, UserItemData userData, User user, bool allowRememberingSelection, bool preferHearingImpairedSubtitles)
         {
             if (userData is not null
                 && userData.SubtitleStreamIndex.HasValue
@@ -523,9 +529,10 @@ namespace Emby.Server.Implementations.Library
                 source.MediaStreams,
                 preferredSubs,
                 user.SubtitleMode,
-                audioLanguage);
+                audioLanguage,
+                preferHearingImpairedSubtitles);
 
-            MediaStreamSelector.SetSubtitleStreamScores(source.MediaStreams, preferredSubs, user.SubtitleMode, audioLanguage);
+            MediaStreamSelector.SetSubtitleStreamScores(source.MediaStreams, preferredSubs, user.SubtitleMode, audioLanguage, preferHearingImpairedSubtitles);
         }
 
         private void SetDefaultAudioStreamIndex(MediaSourceInfo source, UserItemData userData, User user, bool allowRememberingSelection, string originalLanguage)
@@ -588,6 +595,9 @@ namespace Emby.Server.Implementations.Library
         }
 
         public void SetDefaultAudioAndSubtitleStreamIndices(BaseItem item, MediaSourceInfo source, User user)
+            => SetDefaultAudioAndSubtitleStreamIndices(item, source, user, false);
+
+        public void SetDefaultAudioAndSubtitleStreamIndices(BaseItem item, MediaSourceInfo source, User user, bool preferHearingImpairedSubtitles)
         {
             // Item would only be null if the app didn't supply ItemId as part of the live stream open request
             var mediaType = item?.MediaType ?? MediaType.Video;
@@ -601,7 +611,7 @@ namespace Emby.Server.Implementations.Library
                 var originalLanguage = item?.GetInheritedOriginalLanguage();
 
                 SetDefaultAudioStreamIndex(source, userData, user, allowRememberingSelection, originalLanguage);
-                SetDefaultSubtitleStreamIndex(source, userData, user, allowRememberingSelection);
+                SetDefaultSubtitleStreamIndex(source, userData, user, allowRememberingSelection, preferHearingImpairedSubtitles);
             }
             else if (mediaType == MediaType.Audio)
             {

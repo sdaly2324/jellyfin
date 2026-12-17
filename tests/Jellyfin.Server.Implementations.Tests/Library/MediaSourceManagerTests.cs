@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
 using AutoFixture;
 using AutoFixture.AutoMoq;
 using Castle.Components.DictionaryAdapter;
@@ -281,6 +283,120 @@ namespace Jellyfin.Server.Implementations.Tests.Library
             Assert.Equal(primary.Id.ToString("N"), sources[0].Id);
             _mockUserDataManager.Verify(x => x.GetUserDataBatch(It.IsAny<IReadOnlyList<BaseItem>>(), It.IsAny<User>()), Times.Never);
         }
+
+        private static MediaStream[] RegularAndSdhEnglishSubtitles()
+            =>
+            [
+                new() { Index = 0, Type = MediaStreamType.Video, IsDefault = true },
+                new() { Index = 1, Type = MediaStreamType.Audio, Language = "fre", IsDefault = true },
+                new() { Index = 2, Type = MediaStreamType.Subtitle, Language = "eng", IsExternal = true },
+                new() { Index = 3, Type = MediaStreamType.Subtitle, Language = "eng", IsHearingImpaired = true }
+            ];
+
+        private void SetupSubtitleUser()
+        {
+            _user.SubtitleMode = SubtitlePlaybackMode.Always;
+            _user.SubtitleLanguagePreference = "eng";
+            _user.RememberSubtitleSelections = true;
+            _user.AudioLanguagePreference = string.Empty;
+        }
+
+        [Theory]
+        [InlineData(true, 3)]
+        [InlineData(false, 2)]
+        public void SetDefaultAudioAndSubtitleStreamIndices_PreferHearingImpaired_PicksSdh(bool preferHearingImpaired, int expectedIndex)
+        {
+            SetupSubtitleUser();
+            var mediaInfo = new MediaSourceInfo { MediaStreams = RegularAndSdhEnglishSubtitles() };
+
+            _mediaSourceManager.SetDefaultAudioAndSubtitleStreamIndices(_item, mediaInfo, _user, preferHearingImpaired);
+
+            Assert.Equal(expectedIndex, mediaInfo.DefaultSubtitleStreamIndex);
+        }
+
+        [Fact]
+        public void SetDefaultAudioAndSubtitleStreamIndices_PreferHearingImpaired_RememberedSelectionStillWins()
+        {
+            // A track the user picked by hand on this item is their choice; the preference only sets the first default.
+            _mockUserDataManager
+                .Setup(m => m.GetUserData(It.IsAny<User>(), It.IsAny<BaseItem>()))
+                .Returns(new UserItemData { Key = "key", SubtitleStreamIndex = 2 });
+            SetupSubtitleUser();
+            var mediaInfo = new MediaSourceInfo { MediaStreams = RegularAndSdhEnglishSubtitles() };
+
+            _mediaSourceManager.SetDefaultAudioAndSubtitleStreamIndices(_item, mediaInfo, _user, preferHearingImpairedSubtitles: true);
+
+            Assert.Equal(2, mediaInfo.DefaultSubtitleStreamIndex);
+        }
+
+        [Theory]
+        [InlineData(true, 3)]
+        [InlineData(false, 2)]
+        public async Task GetPlaybackMediaSources_PreferHearingImpaired_ReachesTheStaticSources(bool preferHearingImpaired, int expectedIndex)
+        {
+            var video = SetupSingleVideo(RegularAndSdhEnglishSubtitles());
+            SetupUserDataBatch([]);
+            SetupSubtitleUser();
+            _mediaSourceManager.AddParts([]);
+
+            var sources = await _mediaSourceManager.GetPlaybackMediaSources(video, _user, false, false, preferHearingImpaired, CancellationToken.None);
+
+            Assert.Equal(expectedIndex, sources[0].DefaultSubtitleStreamIndex);
+        }
+
+        [Fact]
+        public async Task GetPlaybackMediaSources_WithoutTheFlag_KeepsRegular()
+        {
+            var video = SetupSingleVideo(RegularAndSdhEnglishSubtitles());
+            SetupUserDataBatch([]);
+            SetupSubtitleUser();
+            _mediaSourceManager.AddParts([]);
+
+            var sources = await _mediaSourceManager.GetPlaybackMediaSources(video, _user, false, false, CancellationToken.None);
+
+            Assert.Equal(2, sources[0].DefaultSubtitleStreamIndex);
+        }
+
+        private static Video SetupSingleVideo(MediaStream[] streams)
+        {
+            var video = new Video { Id = Guid.NewGuid(), Path = "/Movies/Movie/Movie.mkv" };
+
+            // BaseItem.GetMediaSources runs against the static service locators, as in SetupVersionGroup.
+            var mediaSourceManager = new Mock<IMediaSourceManager>();
+            mediaSourceManager.Setup(x => x.GetPathProtocol(It.IsAny<string>())).Returns(MediaProtocol.File);
+            mediaSourceManager.Setup(x => x.GetMediaStreams(It.IsAny<Guid>())).Returns(() => streams.Select(CopyOf).ToList());
+            mediaSourceManager.Setup(x => x.GetMediaAttachments(It.IsAny<Guid>())).Returns(new List<MediaAttachment>());
+
+            var segmentManager = new Mock<IMediaSegmentManager>();
+            segmentManager.Setup(x => x.IsTypeSupported(It.IsAny<BaseItem>())).Returns(false);
+
+            var libraryManager = new Mock<ILibraryManager>();
+            libraryManager.Setup(x => x.GetLinkedAlternateVersions(It.IsAny<Video>())).Returns(Array.Empty<Video>());
+            libraryManager.Setup(x => x.GetLocalAlternateVersionIds(It.IsAny<Video>())).Returns(Array.Empty<Guid>());
+            libraryManager.Setup(x => x.GetItemById(video.Id)).Returns(video);
+
+            var recordingsManager = new Mock<IRecordingsManager>();
+            recordingsManager.Setup(x => x.GetActiveRecordingInfo(It.IsAny<string>())).Returns((ActiveRecordingInfo?)null);
+
+            BaseItem.MediaSegmentManager = segmentManager.Object;
+            BaseItem.MediaSourceManager = mediaSourceManager.Object;
+            BaseItem.LibraryManager = libraryManager.Object;
+            Video.RecordingsManager = recordingsManager.Object;
+
+            return video;
+        }
+
+        private static MediaStream CopyOf(MediaStream stream)
+            => new()
+            {
+                Index = stream.Index,
+                Type = stream.Type,
+                Language = stream.Language,
+                IsDefault = stream.IsDefault,
+                IsExternal = stream.IsExternal,
+                IsForced = stream.IsForced,
+                IsHearingImpaired = stream.IsHearingImpaired
+            };
 
         private void SetupUserDataBatch(Dictionary<Guid, UserItemData> userData)
         {
