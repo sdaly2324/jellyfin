@@ -14,9 +14,11 @@ using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Entities.TV;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.LiveTv;
+using MediaBrowser.Controller.Persistence;
 using MediaBrowser.Controller.Providers;
 using MediaBrowser.Controller.Trickplay;
 using MediaBrowser.Model.Entities;
+using MediaBrowser.Model.IO;
 using MediaBrowser.Model.Querying;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
@@ -62,6 +64,58 @@ public class DtoServiceTests
 
         // Episode.Series / Episode.Season resolve through the static BaseItem.LibraryManager.
         BaseItem.LibraryManager = _libraryManagerMock.Object;
+
+        // Audio items read their streams through the static BaseItem.MediaSourceManager.
+        var mediaSourceManager = new Mock<IMediaSourceManager>();
+        mediaSourceManager.Setup(x => x.GetMediaStreams(It.IsAny<MediaStreamQuery>())).Returns([]);
+        BaseItem.MediaSourceManager = mediaSourceManager.Object;
+
+        // An item with a path asks the static BaseItem.FileSystem whether it is a local file.
+        var fileSystem = new Mock<IFileSystem>();
+        fileSystem.Setup(x => x.IsPathFile(It.IsAny<string>())).Returns(true);
+        BaseItem.FileSystem = fileSystem.Object;
+    }
+
+    [Fact]
+    public void GetBaseItemDto_AudioBookInASeries_SendsSeriesName()
+    {
+        // The details page's Series row reads it (the prober fills it from the SERIES tag).
+        var book = new AudioBook { Id = Guid.NewGuid(), Name = "Lion of Ireland", SeriesName = "Celtic World", IndexNumber = 2 };
+
+        var dto = _dtoService.GetBaseItemDto(book, new DtoOptions(false));
+
+        Assert.Equal("Celtic World", dto.SeriesName);
+    }
+
+    [Fact]
+    public void GetBaseItemDto_StandaloneAudioBook_SendsNoSeriesName()
+    {
+        var book = new AudioBook { Id = Guid.NewGuid(), Name = "Actually, Nevermind" };
+
+        var dto = _dtoService.GetBaseItemDto(book, new DtoOptions(false));
+
+        Assert.True(string.IsNullOrEmpty(dto.SeriesName));
+    }
+
+    [Fact]
+    public void GetBaseItemDto_PlaceholderAudioBook_IsPlaceHolder()
+    {
+        // jellyfin-web hides Play for it on cards and the details page.
+        var book = new AudioBook { Id = Guid.NewGuid(), Name = "Dragon Harper", Path = @"C:\Audiobooks\Pern\24 - Dragon Harper [MISSING].m4b" };
+
+        var dto = _dtoService.GetBaseItemDto(book, new DtoOptions(false));
+
+        Assert.True(dto.IsPlaceHolder);
+    }
+
+    [Fact]
+    public void GetBaseItemDto_RealAudioBook_IsNotPlaceHolder()
+    {
+        var book = new AudioBook { Id = Guid.NewGuid(), Name = "Lion of Ireland", Path = @"C:\Audiobooks\Celtic World\02 - Lion of Ireland.m4b" };
+
+        var dto = _dtoService.GetBaseItemDto(book, new DtoOptions(false));
+
+        Assert.NotEqual(true, dto.IsPlaceHolder);
     }
 
     [Fact]

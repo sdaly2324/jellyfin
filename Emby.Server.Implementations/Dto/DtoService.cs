@@ -1630,6 +1630,12 @@ namespace Emby.Server.Implementations.Dto
                 SetBookProperties(dto, book);
             }
 
+            // An AudioBook is not a Book: its series (from the SERIES tag) went unsent, so no client could show it.
+            if (item is AudioBook audioBook)
+            {
+                dto.SeriesName = audioBook.SeriesName;
+            }
+
             if (options.ContainsField(ItemFields.ProductionLocations))
             {
                 if (item.ProductionLocations.Length > 0 || item is Movie)

@@ -451,6 +451,13 @@ namespace MediaBrowser.Providers.MediaInfo
                 {
                     audio.SetStudios(new[] { trackPublisher! });
                 }
+
+                // Series (the SERIES tag) → SeriesName, kept like Album: filled when empty, replaced only by a full replace.
+                var seriesName = AudioBookSeriesTag.GetSeriesName(track);
+                if (options.ReplaceAllMetadata || string.IsNullOrEmpty(audioBook.SeriesName))
+                {
+                    audioBook.SeriesName = seriesName;
+                }
             }
 
             TryGetSanitizedAdditionalFields(track, "REPLAYGAIN_TRACK_GAIN", out var trackGainTag);
