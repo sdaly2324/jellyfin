@@ -1,5 +1,8 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
+using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using AutoFixture;
 using AutoFixture.AutoMoq;
@@ -7,6 +10,8 @@ using Emby.Naming.Common;
 using MediaBrowser.Controller.Configuration;
 using MediaBrowser.Controller.Drawing;
 using MediaBrowser.Controller.Entities;
+using MediaBrowser.Controller.Library;
+using MediaBrowser.Controller.Persistence;
 using MediaBrowser.Model.Configuration;
 using MediaBrowser.Model.Drawing;
 using MediaBrowser.Model.Entities;
@@ -27,6 +32,7 @@ public sealed class LibraryManagerImageMeasurementTests : IDisposable
     private readonly string _imagePath = Path.Combine(Path.GetTempPath(), $"jellyfin-measure-{Guid.NewGuid():N}.jpg");
     private readonly Mock<IImageProcessor> _imageProcessor;
     private readonly Mock<IFileSystem> _fileSystem;
+    private readonly Mock<IItemPersistenceService> _persistence;
     private readonly ServerLibraryManager _libraryManager;
 
     public LibraryManagerImageMeasurementTests()
@@ -41,6 +47,7 @@ public sealed class LibraryManagerImageMeasurementTests : IDisposable
         _imageProcessor = fixture.Freeze<Mock<IImageProcessor>>();
         _fileSystem = fixture.Freeze<Mock<IFileSystem>>();
         _fileSystem.Setup(f => f.GetLastWriteTimeUtc(_imagePath)).Returns(_fileDate);
+        _persistence = fixture.Freeze<Mock<IItemPersistenceService>>();
         _libraryManager = fixture.Create<ServerLibraryManager>();
     }
 
@@ -198,6 +205,46 @@ public sealed class LibraryManagerImageMeasurementTests : IDisposable
 
         VerifyBlurHashMade(Times.Once());
         Assert.Equal("blurhash", book.ImageInfos[0].BlurHash);
+    }
+
+    // Saving an item measures its images first, then the item save writes them with the item. A separate image save in
+    // between wrote the same rows twice: two more takes of SQLite's one write lock for every new photo a scan
+    // refreshed, which the scan's refresh workers queued behind (2026-12-21).
+    [Fact]
+    public async Task UpdateItemsAsync_NewItem_WritesItsMeasuredImagesOnlyWithTheItem()
+    {
+        // A book, not a photo: a photo's measuring looks its library up, which needs a whole library tree.
+        SetupMeasuring(sizeFails: false, blurHashFails: false);
+        var book = new Book { Id = Guid.NewGuid(), ImageInfos = [NotMeasuredImage()] };
+
+        await _libraryManager.UpdateItemsAsync([book], null!, ItemUpdateType.MetadataImport | ItemUpdateType.ImageUpdate, CancellationToken.None);
+
+        _persistence.Verify(p => p.SaveImagesAsync(It.IsAny<BaseItem>(), It.IsAny<CancellationToken>()), Times.Never());
+        _persistence.Verify(p => p.SaveItems(It.Is<IReadOnlyList<BaseItem>>(items => items.Contains(book)), It.IsAny<CancellationToken>()), Times.Once());
+        Assert.Equal(640, book.ImageInfos[0].Width);
+    }
+
+    [Fact]
+    public async Task RunMetadataSavers_StillSavesTheMeasuredImages()
+    {
+        // Public (ILibraryManager): a caller with no item save after it still gets its images written.
+        SetupMeasuring(sizeFails: false, blurHashFails: false);
+        var book = new Book { Id = Guid.NewGuid(), ImageInfos = [NotMeasuredImage()] };
+
+        await _libraryManager.RunMetadataSavers(book, ItemUpdateType.ImageUpdate);
+
+        _persistence.Verify(p => p.SaveImagesAsync(book, It.IsAny<CancellationToken>()), Times.Once());
+    }
+
+    [Fact]
+    public async Task UpdateImagesAsync_StillSavesTheMeasuredImages()
+    {
+        SetupMeasuring(sizeFails: false, blurHashFails: false);
+        var photo = PhotoWith(NotMeasuredImage());
+
+        await Scan(photo);
+
+        _persistence.Verify(p => p.SaveImagesAsync(photo, It.IsAny<CancellationToken>()), Times.Once());
     }
 
     private static LibraryOptions PhotoBlurHashOff() => new() { EnablePhotoBlurHash = false };

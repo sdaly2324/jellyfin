@@ -2566,11 +2566,14 @@ namespace Emby.Server.Implementations.Library
 
         /// <inheritdoc />
         public Task UpdateImagesAsync(BaseItem item, bool forceUpdate = false)
+            => UpdateImagesAsync(item, forceUpdate, saveImages: true);
+
+        private Task UpdateImagesAsync(BaseItem item, bool forceUpdate, bool saveImages)
         {
             ArgumentNullException.ThrowIfNull(item);
 
             // Only a photo's library is looked up: the option is about photos, and every scan asks about every item.
-            return UpdateImagesAsync(item, forceUpdate, item is Photo ? GetLibraryOptions(item) : null);
+            return UpdateImagesAsync(item, forceUpdate, item is Photo ? GetLibraryOptions(item) : null, saveImages);
         }
 
         /// <summary>
@@ -2580,8 +2583,9 @@ namespace Emby.Server.Implementations.Library
         /// <param name="item">The item.</param>
         /// <param name="forceUpdate">Measure every image, not only the ones that need it.</param>
         /// <param name="libraryOptions">The options of the item's library; null for an item that is not a photo.</param>
+        /// <param name="saveImages">Write the measured images; false when an item save that writes them follows.</param>
         /// <returns>A task.</returns>
-        internal async Task UpdateImagesAsync(BaseItem item, bool forceUpdate, LibraryOptions? libraryOptions)
+        internal async Task UpdateImagesAsync(BaseItem item, bool forceUpdate, LibraryOptions? libraryOptions, bool saveImages = true)
         {
             ArgumentNullException.ThrowIfNull(item);
 
@@ -2694,7 +2698,10 @@ namespace Emby.Server.Implementations.Library
 
             item.ValidateImages();
 
-            await _persistenceService.SaveImagesAsync(item).ConfigureAwait(false);
+            if (saveImages)
+            {
+                await _persistenceService.SaveImagesAsync(item).ConfigureAwait(false);
+            }
 
             RegisterItem(item);
         }
@@ -2708,7 +2715,11 @@ namespace Emby.Server.Implementations.Library
                 item.OnMetadataChanged();
 
                 item.DateLastSaved = DateTime.UtcNow;
-                await RunMetadataSavers(item, updateReason).ConfigureAwait(false);
+
+                // The item save below writes the measured images with the item. Writing them here as well took SQLite's
+                // one write lock twice more for every new photo a scan refreshed (2026-12-21).
+                // Test: LibraryManagerImageMeasurementTests.
+                await RunMetadataSaversAsync(item, updateReason, saveImages: false).ConfigureAwait(false);
 
                 // Modify again, so saved value is after write time of externally saved metadata
                 item.DateLastSaved = DateTime.UtcNow;
@@ -2835,14 +2846,17 @@ namespace Emby.Server.Implementations.Library
             await _persistenceService.ReattachUserDataAsync(item, cancellationToken).ConfigureAwait(false);
         }
 
-        public async Task RunMetadataSavers(BaseItem item, ItemUpdateType updateReason)
+        public Task RunMetadataSavers(BaseItem item, ItemUpdateType updateReason)
+            => RunMetadataSaversAsync(item, updateReason, saveImages: true);
+
+        private async Task RunMetadataSaversAsync(BaseItem item, ItemUpdateType updateReason, bool saveImages)
         {
             if (item.IsFileProtocol)
             {
                 await ProviderManager.SaveMetadataAsync(item, updateReason).ConfigureAwait(false);
             }
 
-            await UpdateImagesAsync(item, updateReason >= ItemUpdateType.ImageUpdate).ConfigureAwait(false);
+            await UpdateImagesAsync(item, updateReason >= ItemUpdateType.ImageUpdate, saveImages).ConfigureAwait(false);
         }
 
         /// <summary>
