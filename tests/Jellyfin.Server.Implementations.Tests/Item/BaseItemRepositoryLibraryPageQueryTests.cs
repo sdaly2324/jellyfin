@@ -16,7 +16,7 @@ namespace Jellyfin.Server.Implementations.Tests.Item;
 /// A library page (first 100 photos by name / date added, with the total) and Shuffle's first 50 must read the library
 /// straight from its rows. A SELECT DISTINCT over every BaseItems column (Data included) made SQLite copy every row of
 /// the library into a temporary result first: 6-13 s per page on live's 223,015-photo library (2026-12-21), however
-/// warm the cache.
+/// warm the cache. The page's total must be counted from the library's filtered index, not by reading every row.
 /// </summary>
 public sealed class BaseItemRepositoryLibraryPageQueryTests : SqliteDbTestFixture
 {
@@ -71,13 +71,44 @@ public sealed class BaseItemRepositoryLibraryPageQueryTests : SqliteDbTestFixtur
         _capture.Commands.Clear();
         _repository.GetItems(LibraryPage(sortBy, limit: 2));
 
-        var count = Assert.Single(_capture.Commands, c => c.Text.Contains("COUNT(*)", StringComparison.Ordinal));
+        var counts = _capture.Commands.Where(c => c.Text.Contains("COUNT(*)", StringComparison.Ordinal)).ToList();
         var page = Assert.Single(_capture.Commands, c => c.Text.Contains("LIMIT", StringComparison.Ordinal));
-        AssertNoCopyOfTheRows(count);
+        Assert.NotEmpty(counts);
+        counts.ForEach(AssertNoCopyOfTheRows);
 
         // The page itself is a sub-select EF joins user data and images onto, so its plan holds one CO-ROUTINE: the
         // page's own rows, cut at the LIMIT. What must be gone is the DISTINCT copy of the whole library under it.
         Assert.DoesNotContain("SELECT DISTINCT", page.Text, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void GetItems_LibraryTotal_CountsThroughTheFilteredIndexWithoutReadingEveryRow()
+    {
+        _capture.Commands.Clear();
+        _repository.GetItems(LibraryPage(ItemSortBy.SortName, limit: 2));
+
+        // IX_BaseItems_TopParentId_Type_IsVirtualItem holds only items with no PrimaryVersionId that are not owned
+        // non-extras: the library's visible items, counted from the index. A count SQLite can't match to it reads
+        // every row of the library instead: 2.2 s of a 2.4 s page on dev's 250,000-photo library (2026-12-21).
+        var plans = _capture.Commands.Where(c => c.Text.Contains("COUNT(*)", StringComparison.Ordinal)).Select(QueryPlan);
+        Assert.Contains(plans, plan => plan.Any(line => line.Contains("USING INDEX IX_BaseItems_TopParentId_Type_IsVirtualItem ", StringComparison.Ordinal)));
+    }
+
+    [Fact]
+    public void GetItems_LibraryTotal_HidesAlternateVersionsOfThisLibraryAndCountsTheRest()
+    {
+        using (var ctx = CreateDbContext())
+        {
+            // An alternate of Alpha (same library) hides behind it; one whose primary is in another library shows.
+            Add(ctx, "Alpha alternate", _libraryId).PrimaryVersionId = _libraryPhotoIds["Alpha"];
+            var elsewhere = Add(ctx, "Primary elsewhere", _otherLibraryId);
+            Add(ctx, "Alternate of a primary elsewhere", _libraryId).PrimaryVersionId = elsewhere.Id;
+            ctx.SaveChanges();
+        }
+
+        var result = _repository.GetItems(LibraryPage(ItemSortBy.SortName, limit: 2));
+
+        Assert.Equal(4, result.TotalRecordCount);
     }
 
     [Fact]
@@ -104,10 +135,12 @@ public sealed class BaseItemRepositoryLibraryPageQueryTests : SqliteDbTestFixtur
     // "CO-ROUTINE" is SQLite building a subquery's whole result (every row of the library, all columns) before the
     // outer query can sort, count or stop at the LIMIT.
     private void AssertNoCopyOfTheRows(CapturedCommand command)
+        => Assert.DoesNotContain(QueryPlan(command), line => line.StartsWith("CO-ROUTINE", StringComparison.Ordinal));
+
+    private List<string> QueryPlan(CapturedCommand command)
     {
         using var ctx = CreateDbContext();
-        var plan = SqlCommandCapture.ExplainQueryPlan(ctx.Database.GetDbConnection(), command); // the fixture's open connection
-        Assert.DoesNotContain(plan, line => line.StartsWith("CO-ROUTINE", StringComparison.Ordinal));
+        return SqlCommandCapture.ExplainQueryPlan(ctx.Database.GetDbConnection(), command); // the fixture's open connection
     }
 
     private BaseItemEntity Add(Jellyfin.Database.Implementations.JellyfinDbContext ctx, string name, Guid topParentId)

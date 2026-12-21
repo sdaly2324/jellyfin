@@ -53,7 +53,7 @@ public sealed partial class BaseItemRepository
 
         if (filter.EnableTotalRecordCount)
         {
-            result.TotalRecordCount = dbQuery.Count();
+            result.TotalRecordCount = CountItems(dbQuery);
         }
 
         dbQuery = ApplyQueryPaging(dbQuery, filter);
@@ -63,6 +63,15 @@ public sealed partial class BaseItemRepository
         result.StartIndex = filter.StartIndex ?? 0;
         return result;
     }
+
+    // Counts in two halves that together hold every item: those with no PrimaryVersionId and those with one. The
+    // alternate-version filter (PrimaryVersionId IS NULL OR NOT EXISTS ...) keeps SQLite off the filtered
+    // IX_BaseItems_TopParentId_Type_IsVirtualItem index, so a single count read every row of the library (2.2 s of
+    // a 2.4 s page on 250,000 photos, 2026-12-21). With "PrimaryVersionId IS NULL" stated, the first half counts from
+    // that index (0.4-0.6 s on dev); the second walks the filtered PrimaryVersionId index over the few items that
+    // have versions.
+    private static int CountItems(IQueryable<BaseItemEntity> dbQuery)
+        => dbQuery.Count(e => e.PrimaryVersionId == null) + dbQuery.Count(e => e.PrimaryVersionId != null);
 
     /// <inheritdoc />
     public IReadOnlyList<BaseItemDto> GetItemList(InternalItemsQuery filter)
