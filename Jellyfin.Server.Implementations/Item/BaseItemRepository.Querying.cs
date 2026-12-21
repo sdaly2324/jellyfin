@@ -53,7 +53,7 @@ public sealed partial class BaseItemRepository
 
         if (filter.EnableTotalRecordCount)
         {
-            result.TotalRecordCount = CountItems(dbQuery);
+            result.TotalRecordCount = CountItems(context, filter, dbQuery);
         }
 
         dbQuery = ApplyPage(dbQuery, filter, context);
@@ -68,10 +68,36 @@ public sealed partial class BaseItemRepository
     // alternate-version filter (PrimaryVersionId IS NULL OR NOT EXISTS ...) keeps SQLite off the filtered
     // IX_BaseItems_TopParentId_Type_IsVirtualItem index, so a single count read every row of the library (2.2 s of
     // a 2.4 s page on 250,000 photos, 2026-12-21). With "PrimaryVersionId IS NULL" stated, the first half counts from
-    // that index (0.4-0.6 s on dev); the second walks the filtered PrimaryVersionId index over the few items that
-    // have versions.
-    private static int CountItems(IQueryable<BaseItemEntity> dbQuery)
-        => dbQuery.Count(e => e.PrimaryVersionId == null) + dbQuery.Count(e => e.PrimaryVersionId != null);
+    // that index (0.4-0.6 s on dev; ~60 ms once it drops the alternate-version filter, below); the second walks the
+    // filtered PrimaryVersionId index over the few items that have versions.
+    private int CountItems(JellyfinDbContext context, InternalItemsQuery filter, IQueryable<BaseItemEntity> dbQuery)
+        => CountItemsWithNoPrimaryVersion(context, filter, dbQuery) + dbQuery.Count(e => e.PrimaryVersionId != null);
+
+    // An item with no PrimaryVersionId always passes the alternate-version filter, yet SQLite paid for the filter on
+    // every row: 330 ms vs 60 ms for 250,000 photos on dev (2026-12-21). So that half is counted from the same query
+    // built without it. Not when grouping or adjacency wraps the query: those read the filtered rows themselves.
+    private int CountItemsWithNoPrimaryVersion(JellyfinDbContext context, InternalItemsQuery filter, IQueryable<BaseItemEntity> dbQuery)
+    {
+        var wrapped = EnableGroupByPresentationUniqueKey(filter) || filter.GroupBySeriesPresentationUniqueKey || !filter.AdjacentTo.IsNullOrEmpty();
+        if (wrapped || filter.IncludeAlternateVersions)
+        {
+            return dbQuery.Count(e => e.PrimaryVersionId == null);
+        }
+
+        // TranslateQuery reads IncludeAlternateVersions only while it builds the query, so it is set just for that.
+        IQueryable<BaseItemEntity> unfiltered;
+        filter.IncludeAlternateVersions = true;
+        try
+        {
+            unfiltered = TranslateQuery(PrepareItemQuery(context, filter), context, filter);
+        }
+        finally
+        {
+            filter.IncludeAlternateVersions = false;
+        }
+
+        return unfiltered.Count(e => e.PrimaryVersionId == null);
+    }
 
     /// <inheritdoc />
     public IReadOnlyList<BaseItemDto> GetItemList(InternalItemsQuery filter)

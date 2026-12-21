@@ -95,6 +95,20 @@ public sealed class BaseItemRepositoryLibraryPageQueryTests : SqliteDbTestFixtur
     }
 
     [Fact]
+    public void GetItems_LibraryTotal_CountsItemsWithNoPrimaryVersionWithoutTheAlternateVersionCheck()
+    {
+        _capture.Commands.Clear();
+        _repository.GetItems(LibraryPage(ItemSortBy.SortName, limit: 2));
+
+        // An item with no PrimaryVersionId always passes "PrimaryVersionId IS NULL OR NOT EXISTS (its primary in this
+        // library)", yet SQLite paid for the clause on every row: 330 ms vs 60 ms for 250,000 photos on dev (2026-12-21).
+        var count = Assert.Single(
+            _capture.Commands,
+            c => c.Text.Contains("COUNT(*)", StringComparison.Ordinal) && c.Text.Contains("\"PrimaryVersionId\" IS NULL", StringComparison.Ordinal) && !c.Text.Contains("\"PrimaryVersionId\" IS NOT NULL", StringComparison.Ordinal));
+        Assert.DoesNotContain("EXISTS", count.Text, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void GetItems_LibraryTotal_HidesAlternateVersionsOfThisLibraryAndCountsTheRest()
     {
         using (var ctx = CreateDbContext())
