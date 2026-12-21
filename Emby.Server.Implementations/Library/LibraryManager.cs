@@ -2529,25 +2529,27 @@ namespace Emby.Server.Implementations.Library
             }
         }
 
-        private bool ImageNeedsRefresh(ItemImageInfo image)
+        private bool ImageNeedsRefresh(ItemImageInfo image, bool makesBlurHash)
         {
             if (image.Path is not null && image.IsLocalFile)
             {
-                // Not measured yet (a new, replaced or changed image: ItemImageInfo.ClearMeasurements).
-                if (image.BlurHash is null)
+                // Not measured yet (a new, replaced or changed image: ItemImageInfo.ClearMeasurements). Without a
+                // blurhash to make (LibraryOptions.EnablePhotoBlurHash off), an image with a size is measured: its
+                // blurhash stays null, so a scan after the option is turned on again makes it.
+                if (image.BlurHash is null && (makesBlurHash || image.Width <= 0 || image.Height <= 0))
                 {
                     return true;
                 }
 
                 // A blurhash without a size: older servers asked for a new measurement by zeroing only the size.
-                if (image.BlurHash.Length > 0 && (image.Width == 0 || image.Height == 0))
+                if (image.BlurHash is { Length: > 0 } && (image.Width == 0 || image.Height == 0))
                 {
                     return true;
                 }
 
-                // Measured - or measured and failed, which leaves an empty blurhash. Every library scan asks about
-                // every unchanged item, so a failed image counted as "not measured" was decoded again on every scan:
-                // measure it again only when its file changed.
+                // Measured - or measured and failed, which leaves an empty blurhash (with no blurhash to make: a size
+                // and a null blurhash). Every library scan asks about every unchanged item, so a failed image counted
+                // as "not measured" was decoded again on every scan: measure it again only when its file changed.
                 try
                 {
                     return image.DateModified.Subtract(_fileSystem.GetLastWriteTimeUtc(image.Path)).Duration().TotalSeconds > 1;
@@ -2563,13 +2565,30 @@ namespace Emby.Server.Implementations.Library
         }
 
         /// <inheritdoc />
-        public async Task UpdateImagesAsync(BaseItem item, bool forceUpdate = false)
+        public Task UpdateImagesAsync(BaseItem item, bool forceUpdate = false)
         {
             ArgumentNullException.ThrowIfNull(item);
 
+            // Only a photo's library is looked up: the option is about photos, and every scan asks about every item.
+            return UpdateImagesAsync(item, forceUpdate, item is Photo ? GetLibraryOptions(item) : null);
+        }
+
+        /// <summary>
+        /// Measures the item's images that need it: size, then blurhash (unless the item is a photo in a library with
+        /// <see cref="LibraryOptions.EnablePhotoBlurHash"/> off).
+        /// </summary>
+        /// <param name="item">The item.</param>
+        /// <param name="forceUpdate">Measure every image, not only the ones that need it.</param>
+        /// <param name="libraryOptions">The options of the item's library; null for an item that is not a photo.</param>
+        /// <returns>A task.</returns>
+        internal async Task UpdateImagesAsync(BaseItem item, bool forceUpdate, LibraryOptions? libraryOptions)
+        {
+            ArgumentNullException.ThrowIfNull(item);
+
+            var makesBlurHash = item is not Photo || libraryOptions is null || libraryOptions.EnablePhotoBlurHash;
             var outdated = forceUpdate
                 ? item.ImageInfos.Where(i => i.Path is not null).ToArray()
-                : item.ImageInfos.Where(ImageNeedsRefresh).ToArray();
+                : item.ImageInfos.Where(i => ImageNeedsRefresh(i, makesBlurHash)).ToArray();
 
             var parentItem = item.GetParent();
             var isLiveTvShow = item.SourceType != SourceType.Library &&
@@ -2641,6 +2660,12 @@ namespace Emby.Server.Implementations.Library
                 {
                     // No size, no blurhash (it needs the size). Empty, not null: measured, and failed.
                     image.BlurHash = string.Empty;
+                }
+                else if (!makesBlurHash)
+                {
+                    // A photo in a library with LibraryOptions.EnablePhotoBlurHash off: measured without one. Null, so
+                    // a scan after the option is turned on again makes it (a blurhash of an older file would be wrong).
+                    image.BlurHash = null;
                 }
                 else
                 {

@@ -54,13 +54,13 @@ public sealed class LibraryManagerImageMeasurementTests : IDisposable
         SetupMeasuring(sizeFails, blurHashFails);
         var photo = PhotoWith(NotMeasuredImage());
 
-        await _libraryManager.UpdateImagesAsync(photo);
-        await _libraryManager.UpdateImagesAsync(photo); // the next scan, file unchanged
+        await Scan(photo);
+        await Scan(photo); // the next scan, file unchanged
 
         VerifyMeasured(Times.Once());
 
         _fileSystem.Setup(f => f.GetLastWriteTimeUtc(_imagePath)).Returns(_fileDate.AddHours(1));
-        await _libraryManager.UpdateImagesAsync(photo); // the file was changed
+        await Scan(photo); // the file was changed
 
         VerifyMeasured(Times.Exactly(2));
     }
@@ -71,7 +71,7 @@ public sealed class LibraryManagerImageMeasurementTests : IDisposable
         SetupMeasuring(sizeFails: false, blurHashFails: false);
         var photo = PhotoWith(NotMeasuredImage());
 
-        await _libraryManager.UpdateImagesAsync(photo);
+        await Scan(photo);
 
         VerifyMeasured(Times.Once());
         Assert.Equal(640, photo.ImageInfos[0].Width);
@@ -88,7 +88,7 @@ public sealed class LibraryManagerImageMeasurementTests : IDisposable
         image.Height = 480;
         image.BlurHash = "blurhash";
 
-        await _libraryManager.UpdateImagesAsync(PhotoWith(image));
+        await Scan(PhotoWith(image));
 
         VerifyMeasured(Times.Never());
     }
@@ -101,10 +101,113 @@ public sealed class LibraryManagerImageMeasurementTests : IDisposable
         var image = NotMeasuredImage();
         image.BlurHash = "old blurhash";
 
-        await _libraryManager.UpdateImagesAsync(PhotoWith(image));
+        await Scan(PhotoWith(image));
 
         VerifyMeasured(Times.Once());
     }
+
+    // LibraryOptions.EnablePhotoBlurHash off (a big photo library): a photo's blurhash, which decodes the whole file,
+    // was ~74% of a photo scan's CPU (5,000 real photos on dev, 2026-12-20). The size is still read: it is cheap and
+    // gives the card its shape.
+    [Fact]
+    public void LibraryOptions_PhotoBlurHash_IsOnByDefault()
+    {
+        Assert.True(new LibraryOptions().EnablePhotoBlurHash);
+    }
+
+    [Fact]
+    public async Task UpdateImagesAsync_PhotoBlurHashOff_MeasuresTheSizeButMakesNoBlurHash()
+    {
+        SetupMeasuring(sizeFails: false, blurHashFails: false);
+        var photo = PhotoWith(NotMeasuredImage());
+
+        await _libraryManager.UpdateImagesAsync(photo, false, PhotoBlurHashOff());
+
+        VerifyMeasured(Times.Once());
+        VerifyBlurHashMade(Times.Never());
+        Assert.Equal(640, photo.ImageInfos[0].Width);
+        Assert.Equal(480, photo.ImageInfos[0].Height);
+        Assert.Null(photo.ImageInfos[0].BlurHash); // not made, so a later scan with the option on makes it
+    }
+
+    [Fact]
+    public async Task UpdateImagesAsync_PhotoBlurHashOff_IsNotMeasuredAgainUntilTheFileChanges()
+    {
+        SetupMeasuring(sizeFails: false, blurHashFails: false);
+        var photo = PhotoWith(NotMeasuredImage());
+
+        await _libraryManager.UpdateImagesAsync(photo, false, PhotoBlurHashOff());
+        await _libraryManager.UpdateImagesAsync(photo, false, PhotoBlurHashOff()); // the next scan, file unchanged
+
+        VerifyMeasured(Times.Once());
+
+        _fileSystem.Setup(f => f.GetLastWriteTimeUtc(_imagePath)).Returns(_fileDate.AddHours(1));
+        await _libraryManager.UpdateImagesAsync(photo, false, PhotoBlurHashOff()); // the file was changed
+
+        VerifyMeasured(Times.Exactly(2));
+        VerifyBlurHashMade(Times.Never());
+    }
+
+    [Fact]
+    public async Task UpdateImagesAsync_PhotoBlurHashOff_ForcedUpdate_StillMakesNoBlurHash()
+    {
+        // A photo whose file is new or changed is refreshed with forceUpdate (PhotoProvider reports an image update).
+        SetupMeasuring(sizeFails: false, blurHashFails: false);
+        var photo = PhotoWith(NotMeasuredImage());
+
+        await _libraryManager.UpdateImagesAsync(photo, true, PhotoBlurHashOff());
+
+        VerifyMeasured(Times.Once());
+        VerifyBlurHashMade(Times.Never());
+        Assert.Null(photo.ImageInfos[0].BlurHash);
+    }
+
+    [Fact]
+    public async Task UpdateImagesAsync_PhotoBlurHashTurnedOnAgain_MakesTheMissingBlurHash()
+    {
+        SetupMeasuring(sizeFails: false, blurHashFails: false);
+        var photo = PhotoWith(NotMeasuredImage());
+        await _libraryManager.UpdateImagesAsync(photo, false, PhotoBlurHashOff());
+
+        await _libraryManager.UpdateImagesAsync(photo, false, new LibraryOptions()); // the next scan, option on
+
+        VerifyBlurHashMade(Times.Once());
+        Assert.Equal("blurhash", photo.ImageInfos[0].BlurHash);
+    }
+
+    [Fact]
+    public async Task UpdateImagesAsync_PhotoBlurHashOff_SizeFails_IsNotMeasuredAgainUntilTheFileChanges()
+    {
+        SetupMeasuring(sizeFails: true, blurHashFails: false);
+        var photo = PhotoWith(NotMeasuredImage());
+
+        await _libraryManager.UpdateImagesAsync(photo, false, PhotoBlurHashOff());
+        await _libraryManager.UpdateImagesAsync(photo, false, PhotoBlurHashOff());
+
+        VerifyMeasured(Times.Once());
+    }
+
+    [Fact]
+    public async Task UpdateImagesAsync_PhotoBlurHashOff_LeavesOtherItemsAlone()
+    {
+        // The option names photos: any other item's image still gets its blurhash.
+        SetupMeasuring(sizeFails: false, blurHashFails: false);
+        var book = new Book { Id = Guid.NewGuid(), ImageInfos = [NotMeasuredImage()] };
+
+        await _libraryManager.UpdateImagesAsync(book, false, PhotoBlurHashOff());
+
+        VerifyBlurHashMade(Times.Once());
+        Assert.Equal("blurhash", book.ImageInfos[0].BlurHash);
+    }
+
+    private static LibraryOptions PhotoBlurHashOff() => new() { EnablePhotoBlurHash = false };
+
+    // A scan of a photo in a library with the default options (the public overload looks the library up, which needs a
+    // whole library tree).
+    private Task Scan(Photo photo) => _libraryManager.UpdateImagesAsync(photo, false, new LibraryOptions());
+
+    private void VerifyBlurHashMade(Times times)
+        => _imageProcessor.Verify(p => p.GetImageBlurHash(It.IsAny<string>(), It.IsAny<ImageDimensions>()), times);
 
     private void SetupMeasuring(bool sizeFails, bool blurHashFails)
     {
