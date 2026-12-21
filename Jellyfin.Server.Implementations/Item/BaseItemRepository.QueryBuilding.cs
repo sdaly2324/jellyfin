@@ -114,11 +114,11 @@ public sealed partial class BaseItemRepository
             var groupedIds = dbQuery.GroupBy(e => e.SeriesPresentationUniqueKey).Select(e => e.Min(x => x.Id));
             dbQuery = context.BaseItems.AsNoTracking().Where(e => groupedIds.Contains(e.Id));
         }
-        else
-        {
-            dbQuery = dbQuery.Distinct();
-        }
 
+        // No .Distinct() when nothing is grouped: TranslateQuery only filters BaseItems (every join it uses sits in a
+        // Contains/Any sub-select), and navigations are added after paging, so no item can come back twice. A
+        // SELECT DISTINCT over every column made SQLite copy each row of the library, Data included, before it could
+        // sort, count or stop at the page's LIMIT: 6-13 s per library page on a 223,015-photo library.
         if (filter.CollapseBoxSetItems == true)
         {
             dbQuery = ApplyBoxSetCollapsing(context, dbQuery, filter.CollapseBoxSetItemTypes);

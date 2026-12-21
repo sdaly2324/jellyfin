@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Data.Common;
 using System.Linq;
 using Emby.Server.Implementations.Data;
 using Jellyfin.Data.Enums;
@@ -9,7 +8,6 @@ using Jellyfin.Database.Implementations.Enums;
 using Jellyfin.Server.Implementations.Item;
 using MediaBrowser.Controller.Entities;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.EntityFrameworkCore.Diagnostics;
 using Xunit;
 
 namespace Jellyfin.Server.Implementations.Tests.Item;
@@ -26,7 +24,7 @@ public sealed class BaseItemRepositoryAncestorQueryPlanTests : SqliteDbTestFixtu
     private static readonly Guid _albumId = Guid.Parse("22222222-2222-2222-2222-222222222222");
     private static readonly Guid _otherAlbumId = Guid.Parse("33333333-3333-3333-3333-333333333333");
 
-    private static readonly CommandCapture _capture = new();
+    private static readonly SqlCommandCapture _capture = new();
 
     private readonly BaseItemRepository _repository;
     private readonly List<Guid> _albumPhotoIds = [];
@@ -93,25 +91,7 @@ public sealed class BaseItemRepositoryAncestorQueryPlanTests : SqliteDbTestFixtu
     private List<string> ExplainQueryPlan(CapturedCommand command)
     {
         using var ctx = CreateDbContext();
-        var connection = ctx.Database.GetDbConnection(); // the fixture's in-memory connection, already open
-        using var explain = connection.CreateCommand();
-        explain.CommandText = "EXPLAIN QUERY PLAN " + command.Text;
-        foreach (var (name, value) in command.Parameters)
-        {
-            var parameter = explain.CreateParameter();
-            parameter.ParameterName = name;
-            parameter.Value = value;
-            explain.Parameters.Add(parameter);
-        }
-
-        var details = new List<string>();
-        using var reader = explain.ExecuteReader();
-        while (reader.Read())
-        {
-            details.Add(reader.GetString(3));
-        }
-
-        return details;
+        return SqlCommandCapture.ExplainQueryPlan(ctx.Database.GetDbConnection(), command); // the fixture's open connection
     }
 
     private static BaseItemEntity Add(Jellyfin.Database.Implementations.JellyfinDbContext ctx, Guid id, string type, string name, bool isFolder, BaseItemEntity? parent)
@@ -135,19 +115,4 @@ public sealed class BaseItemRepositoryAncestorQueryPlanTests : SqliteDbTestFixtu
 
     private static void Link(Jellyfin.Database.Implementations.JellyfinDbContext ctx, BaseItemEntity item, BaseItemEntity ancestor)
         => ctx.AncestorIds.Add(new AncestorId { ItemId = item.Id, Item = item, ParentItemId = ancestor.Id, ParentItem = ancestor });
-
-    private sealed record CapturedCommand(string Text, IReadOnlyList<(string Name, object? Value)> Parameters);
-
-    private sealed class CommandCapture : DbCommandInterceptor
-    {
-        public List<CapturedCommand> Commands { get; } = [];
-
-        public override InterceptionResult<DbDataReader> ReaderExecuting(DbCommand command, CommandEventData eventData, InterceptionResult<DbDataReader> result)
-        {
-            Commands.Add(new CapturedCommand(
-                command.CommandText,
-                command.Parameters.Cast<DbParameter>().Select(p => (p.ParameterName, p.Value)).ToList()));
-            return result;
-        }
-    }
 }
