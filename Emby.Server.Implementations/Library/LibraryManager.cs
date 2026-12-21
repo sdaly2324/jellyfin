@@ -2533,11 +2533,21 @@ namespace Emby.Server.Implementations.Library
         {
             if (image.Path is not null && image.IsLocalFile)
             {
-                if (image.Width == 0 || image.Height == 0 || string.IsNullOrEmpty(image.BlurHash))
+                // Not measured yet (a new, replaced or changed image: ItemImageInfo.ClearMeasurements).
+                if (image.BlurHash is null)
                 {
                     return true;
                 }
 
+                // A blurhash without a size: older servers asked for a new measurement by zeroing only the size.
+                if (image.BlurHash.Length > 0 && (image.Width == 0 || image.Height == 0))
+                {
+                    return true;
+                }
+
+                // Measured - or measured and failed, which leaves an empty blurhash. Every library scan asks about
+                // every unchanged item, so a failed image counted as "not measured" was decoded again on every scan:
+                // measure it again only when its file changed.
                 try
                 {
                     return image.DateModified.Subtract(_fileSystem.GetLastWriteTimeUtc(image.Path)).Duration().TotalSeconds > 1;
@@ -2627,15 +2637,23 @@ namespace Emby.Server.Implementations.Library
                     image.Height = 0;
                 }
 
-                try
+                if (size.Width <= 0 || size.Height <= 0)
                 {
-                    var blurhash = _imageProcessor.GetImageBlurHash(image.Path, size);
-                    image.BlurHash = blurhash;
-                }
-                catch (Exception ex)
-                {
-                    _logger.LogError(ex, "Cannot compute blurhash for {ImagePath}", image.Path);
+                    // No size, no blurhash (it needs the size). Empty, not null: measured, and failed.
                     image.BlurHash = string.Empty;
+                }
+                else
+                {
+                    try
+                    {
+                        // Always a string here: empty when no blurhash could be made, never null (= not measured).
+                        image.BlurHash = _imageProcessor.GetImageBlurHash(image.Path, size) ?? string.Empty;
+                    }
+                    catch (Exception ex)
+                    {
+                        _logger.LogError(ex, "Cannot compute blurhash for {ImagePath}", image.Path);
+                        image.BlurHash = string.Empty;
+                    }
                 }
 
                 try

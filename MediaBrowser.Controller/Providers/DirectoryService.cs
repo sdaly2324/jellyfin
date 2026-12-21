@@ -18,7 +18,11 @@ namespace MediaBrowser.Controller.Providers
         // Timeout cache if no access for 5 minutes.
         private const int IdleTimeoutMs = 5 * 60 * 1_000;
 
-        private readonly ConcurrentDictionary<string, FileSystemMetadata[]> _cache = new(StringComparer.Ordinal);
+        // Lazy, so a folder that several scan workers miss at the same moment is listed (and counted) once. Built per
+        // caller, every worker listed it from disk and added its entries to _recordCount, though one listing was kept:
+        // five workers on a 20,000-file folder passed MaxCachedRecords, which dropped the whole cache, so the next
+        // workers missed again, and a scan re-listed one big folder over and over.
+        private readonly ConcurrentDictionary<string, Lazy<FileSystemMetadata[]>> _cache = new(StringComparer.Ordinal);
 
         private readonly ConcurrentDictionary<string, FileSystemMetadata> _fileCache = new(StringComparer.Ordinal);
 
@@ -41,24 +45,37 @@ namespace MediaBrowser.Controller.Providers
         {
             DropCacheIfIdleOrFull();
 
-            return _cache.GetOrAdd(
+            var listing = _cache.GetOrAdd(
                 path,
-                static (p, state) =>
-                {
-                    FileSystemMetadata[] entries;
-                    try
-                    {
-                        entries = state.FileSystem.GetFileSystemEntries(p).ToArray();
-                    }
-                    catch (DirectoryNotFoundException)
-                    {
-                        entries = [];
-                    }
+                static (p, service) => new Lazy<FileSystemMetadata[]>(() => service.ListEntries(p), LazyThreadSafetyMode.ExecutionAndPublication),
+                this);
 
-                    Interlocked.Add(ref state.Service._recordCount, entries.Length + 1);
-                    return entries;
-                },
-                (FileSystem: _fileSystem, Service: this));
+            try
+            {
+                return listing.Value;
+            }
+            catch
+            {
+                // A listing that failed is not kept: the next caller tries again, as before.
+                _cache.TryRemove(new KeyValuePair<string, Lazy<FileSystemMetadata[]>>(path, listing));
+                throw;
+            }
+        }
+
+        private FileSystemMetadata[] ListEntries(string path)
+        {
+            FileSystemMetadata[] entries;
+            try
+            {
+                entries = _fileSystem.GetFileSystemEntries(path).ToArray();
+            }
+            catch (DirectoryNotFoundException)
+            {
+                entries = [];
+            }
+
+            Interlocked.Add(ref _recordCount, entries.Length + 1);
+            return entries;
         }
 
         public List<FileSystemMetadata> GetDirectories(string path)
@@ -206,9 +223,10 @@ namespace MediaBrowser.Controller.Providers
 
         private void Forget(string path)
         {
-            if (_cache.TryRemove(path, out var entries))
+            // A listing still being made has not been counted yet; ListEntries counts it when it finishes.
+            if (_cache.TryRemove(path, out var listing) && listing.IsValueCreated)
             {
-                Interlocked.Add(ref _recordCount, -(entries.Length + 1));
+                Interlocked.Add(ref _recordCount, -(listing.Value.Length + 1));
             }
 
             if (_fileCache.TryRemove(path, out _))

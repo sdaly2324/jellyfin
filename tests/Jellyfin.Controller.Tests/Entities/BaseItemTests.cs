@@ -759,6 +759,125 @@ public class BaseItemTests
         Assert.Equal([primary.Id, alt1.Id, alt2.Id], ids);
     }
 
+    // Extras (trailers, featurettes) belong to videos. A photo looking for its own ran the folder's .ignore rules over
+    // every file next to it, so refreshing a folder of N photos cost N x N: 20,000 photos in one folder took a scan
+    // of over half an hour.
+    [Fact]
+    public async Task RefreshedOwnedItems_Photo_DoesNotSearchItsFolderForExtras()
+    {
+        var mediaSourceManager = new Mock<IMediaSourceManager>();
+        mediaSourceManager.Setup(x => x.GetPathProtocol(It.IsAny<string>())).Returns(MediaProtocol.File);
+        BaseItem.MediaSourceManager = mediaSourceManager.Object;
+        var libraryManager = new Mock<ILibraryManager>();
+        libraryManager.Setup(x => x.GetItemList(It.IsAny<InternalItemsQuery>())).Returns(Array.Empty<BaseItem>());
+        libraryManager.Setup(x => x.FindExtras(It.IsAny<BaseItem>(), It.IsAny<IReadOnlyList<FileSystemMetadata>>(), It.IsAny<IDirectoryService>()))
+            .Returns(Array.Empty<BaseItem>());
+        BaseItem.LibraryManager = libraryManager.Object;
+        var photo = new Photo { Id = Guid.NewGuid(), ParentId = Guid.NewGuid(), Path = Path.Combine("photos", "album", "img_00001.jpg") };
+        var folder = new[] { new FileSystemMetadata { FullName = photo.Path, Name = "img_00001.jpg", Exists = true } };
+
+        var method = typeof(BaseItem).GetMethod("RefreshedOwnedItems", BindingFlags.Instance | BindingFlags.NonPublic);
+        Assert.NotNull(method);
+        var options = new MetadataRefreshOptions(Mock.Of<IDirectoryService>());
+        var changed = await (Task<bool>)method!.Invoke(photo, [options, folder, CancellationToken.None])!;
+
+        Assert.False(changed);
+        libraryManager.Verify(
+            x => x.FindExtras(It.IsAny<BaseItem>(), It.IsAny<IReadOnlyList<FileSystemMetadata>>(), It.IsAny<IDirectoryService>()),
+            Times.Never());
+    }
+
+    // A null BlurHash means "not measured yet": the next save measures the image. An image whose file is replaced or
+    // changed must come back to that state, or its old (or failed) measurements would be kept for the new file.
+    [Fact]
+    public void SetImagePath_ReplacingAnImage_ClearsItsMeasurements()
+    {
+        var newFile = SetupImageFileSystem(new DateTime(2026, 12, 20, 0, 0, 0, DateTimeKind.Utc));
+        var photo = new Photo { ImageInfos = [MeasuredImage("/photos/old.jpg", new DateTime(2020, 1, 1, 0, 0, 0, DateTimeKind.Utc))] };
+
+        photo.SetImagePath(ImageType.Primary, 0, newFile);
+
+        AssertNotMeasured(photo.ImageInfos[0]);
+    }
+
+    [Theory]
+    [InlineData(1920, "LEHV6nWB2yk8pyo0adR*.7kCMdnj")] // measured
+    [InlineData(0, "")] // a measurement that failed
+    public void AddImages_FileChanged_ClearsItsMeasurements(int width, string blurHash)
+    {
+        var changedFile = SetupImageFileSystem(new DateTime(2026, 12, 20, 0, 0, 0, DateTimeKind.Utc));
+        var image = MeasuredImage(changedFile.FullName, new DateTime(2020, 1, 1, 0, 0, 0, DateTimeKind.Utc));
+        image.Width = width;
+        image.Height = width;
+        image.BlurHash = blurHash;
+        var photo = new Photo { ImageInfos = [image] };
+
+        var updated = photo.AddImages(ImageType.Primary, [changedFile]);
+
+        Assert.True(updated);
+        AssertNotMeasured(photo.ImageInfos[0]);
+    }
+
+    [Fact]
+    public void AddImages_FileUnchanged_KeepsItsMeasurements()
+    {
+        var date = new DateTime(2026, 12, 20, 0, 0, 0, DateTimeKind.Utc);
+        var sameFile = SetupImageFileSystem(date);
+        var photo = new Photo { ImageInfos = [MeasuredImage(sameFile.FullName, date)] };
+
+        var updated = photo.AddImages(ImageType.Primary, [sameFile]);
+
+        Assert.False(updated);
+        Assert.Equal(1920, photo.ImageInfos[0].Width);
+        Assert.Equal("LEHV6nWB2yk8pyo0adR*.7kCMdnj", photo.ImageInfos[0].BlurHash);
+    }
+
+    [Fact]
+    public async Task SwapImagesAsync_ClearsBothImagesMeasurements()
+    {
+        SetupImageFileSystem(new DateTime(2026, 12, 20, 0, 0, 0, DateTimeKind.Utc));
+        var libraryManager = new Mock<ILibraryManager>();
+        BaseItem.LibraryManager = libraryManager.Object;
+        var date = new DateTime(2020, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        var first = MeasuredImage("/photos/backdrop1.jpg", date);
+        var second = MeasuredImage("/photos/backdrop2.jpg", date);
+        first.Type = ImageType.Backdrop;
+        second.Type = ImageType.Backdrop;
+        var movie = new Movie { Id = Guid.NewGuid(), ImageInfos = [first, second] };
+
+        await movie.SwapImagesAsync(ImageType.Backdrop, 0, 1);
+
+        AssertNotMeasured(first);
+        AssertNotMeasured(second);
+    }
+
+    private static FileSystemMetadata SetupImageFileSystem(DateTime lastWriteTimeUtc)
+    {
+        var file = new FileSystemMetadata { FullName = "/photos/new.jpg", Name = "new.jpg", Exists = true, LastWriteTimeUtc = lastWriteTimeUtc };
+        var fileSystem = new Mock<IFileSystem>();
+        fileSystem.Setup(x => x.GetLastWriteTimeUtc(It.IsAny<FileSystemMetadata>())).Returns(lastWriteTimeUtc);
+        fileSystem.Setup(x => x.GetLastWriteTimeUtc(It.IsAny<string>())).Returns(lastWriteTimeUtc);
+        BaseItem.FileSystem = fileSystem.Object;
+        return file;
+    }
+
+    private static ItemImageInfo MeasuredImage(string path, DateTime dateModified) => new()
+    {
+        Path = path,
+        Type = ImageType.Primary,
+        DateModified = dateModified,
+        Width = 1920,
+        Height = 1080,
+        BlurHash = "LEHV6nWB2yk8pyo0adR*.7kCMdnj",
+    };
+
+    private static void AssertNotMeasured(ItemImageInfo image)
+    {
+        Assert.Equal(0, image.Width);
+        Assert.Equal(0, image.Height);
+        Assert.Null(image.BlurHash);
+    }
+
     private sealed class FailingEnumerationFolder(bool failAfterFirstChild, bool accessDenied) : Folder
     {
         public bool EnumerationAttempted { get; private set; }

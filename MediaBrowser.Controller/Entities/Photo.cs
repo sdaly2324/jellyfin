@@ -16,6 +16,12 @@ namespace MediaBrowser.Controller.Entities
         [JsonIgnore]
         public override MediaType MediaType => MediaType.Photo;
 
+        // Extras (trailers, featurettes, ...) belong to videos. A photo looking for its own ran the folder's .ignore
+        // rules over every file next to it on every refresh, so a folder of N photos cost N x N: 20,000 photos in one
+        // folder took a library scan over half an hour.
+        [JsonIgnore]
+        protected override bool SearchesContainingFolderForExtras => false;
+
         [JsonIgnore]
         public override Folder LatestItemsIndexContainer => AlbumEntity;
 

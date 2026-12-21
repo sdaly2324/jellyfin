@@ -1,6 +1,8 @@
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
 using MediaBrowser.Controller.Providers;
 using MediaBrowser.Model.IO;
 using Moq;
@@ -414,6 +416,42 @@ namespace Jellyfin.Controller.Tests
             Assert.Null(directoryService.GetFileSystemEntry(MissingPath));
 
             Assert.NotNull(directoryService.GetFileSystemEntry(MissingPath));
+        }
+
+        // A library scan refreshes the items of a folder in parallel, and each asks for the folder's listing. When they
+        // all miss at once, the folder must still be listed once, and counted once: counted per caller, five callers
+        // of a 25,000-file folder passed the 100,000-record cap, the whole cache was dropped, and the next callers
+        // missed again - a scan of one big folder re-listed it from disk over and over.
+        [Fact]
+        public async Task GetFileSystemEntries_ConcurrentMissesOfABigFolder_ListItOnceAndKeepIt()
+        {
+            const string BigFolder = "/photos/big";
+            const int Callers = 5;
+            var entries = Enumerable.Range(0, 25_000)
+                .Select(i => new FileSystemMetadata { FullName = $"{BigFolder}/img_{i}.jpg" })
+                .ToArray();
+            var listings = 0;
+            var fileSystemMock = new Mock<IFileSystem>();
+            fileSystemMock.Setup(f => f.GetFileSystemEntries(BigFolder, false)).Returns(() =>
+            {
+                Interlocked.Increment(ref listings);
+                Thread.Sleep(200); // a slow disk: the other callers arrive while it lists
+                return entries;
+            });
+            var directoryService = new DirectoryService(fileSystemMock.Object);
+
+            using var start = new Barrier(Callers);
+            var callers = Enumerable.Range(0, Callers).Select(_ => Task.Run(() =>
+            {
+                start.SignalAndWait();
+                return directoryService.GetFileSystemEntries(BigFolder);
+            }));
+            var listed = await Task.WhenAll(callers);
+
+            directoryService.GetFileSystemEntries(BigFolder); // the next item of the scan
+
+            Assert.Equal(1, listings);
+            Assert.All(listed, l => Assert.Equal(entries.Length, l.Length));
         }
 
         private static string LocalPath(string path)

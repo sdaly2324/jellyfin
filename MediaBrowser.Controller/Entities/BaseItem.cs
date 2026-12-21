@@ -2364,10 +2364,7 @@ namespace MediaBrowser.Controller.Entities
 
                 image.Path = file.FullName;
                 image.DateModified = imageInfo.DateModified;
-
-                // reset these values
-                image.Width = 0;
-                image.Height = 0;
+                image.ClearMeasurements();
             }
         }
 
@@ -2593,12 +2590,13 @@ namespace MediaBrowser.Controller.Entities
                     {
                         var newDateModified = FileSystem.GetLastWriteTimeUtc(newImage);
 
-                        // If date changed then we need to reset saved image dimensions. Stores such as PostgreSQL keep
+                        // If date changed then we need to reset saved image measurements. Stores such as PostgreSQL keep
                         // only microseconds, so an exact comparison would treat every unchanged image as modified.
-                        if (Math.Abs((existing.DateModified - newDateModified).TotalSeconds) > 1 && (existing.Width > 0 || existing.Height > 0))
+                        // A failed measurement (no size, empty blurhash) is cleared too, so the changed file is tried.
+                        if (Math.Abs((existing.DateModified - newDateModified).TotalSeconds) > 1
+                            && (existing.Width > 0 || existing.Height > 0 || existing.BlurHash is not null))
                         {
-                            existing.Width = 0;
-                            existing.Height = 0;
+                            existing.ClearMeasurements();
                             imageUpdated = true;
                         }
 
@@ -2687,10 +2685,8 @@ namespace MediaBrowser.Controller.Entities
             info1.DateModified = FileSystem.GetLastWriteTimeUtc(info1.Path);
             info2.DateModified = FileSystem.GetLastWriteTimeUtc(info2.Path);
 
-            info1.Width = 0;
-            info1.Height = 0;
-            info2.Width = 0;
-            info2.Height = 0;
+            info1.ClearMeasurements();
+            info2.ClearMeasurements();
 
             return UpdateToRepositoryAsync(ItemUpdateType.ImageUpdate, CancellationToken.None);
         }

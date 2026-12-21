@@ -31,12 +31,23 @@ namespace MediaBrowser.Controller.Entities
         public int Height { get; set; }
 
         /// <summary>
-        /// Gets or sets the blurhash.
+        /// Gets or sets the blurhash. <c>null</c> = not measured yet; empty = measured, but no blurhash could be made
+        /// (measured again only when the file changes).
         /// </summary>
         /// <value>The blurhash.</value>
         public string? BlurHash { get; set; }
 
         [JsonIgnore]
         public bool IsLocalFile => !Path.StartsWith("http", StringComparison.OrdinalIgnoreCase);
+
+        /// <summary>
+        /// Forgets the size and blurhash measured from the image file, so the next save measures it again.
+        /// </summary>
+        public void ClearMeasurements()
+        {
+            Width = 0;
+            Height = 0;
+            BlurHash = null;
+        }
     }
 }
