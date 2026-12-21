@@ -28,9 +28,11 @@ namespace Jellyfin.Server.Implementations.Item;
 public class ItemPersistenceService : IItemPersistenceService
 {
     // SQLite has one writer. A scan's refresh workers save in parallel, and the losers were told BUSY and slept in
-    // Microsoft.Data.Sqlite's retry loop long after the lock came free (each save holds it ~11 ms). Queued here instead,
-    // 1,000 new photos on dev took 16.4 s, not 21.0 s (2026-12-21). Test: ItemPersistenceOwnedRowTests.
-    private static readonly SemaphoreSlim _itemSaveGate = new(1, 1);
+    // Microsoft.Data.Sqlite's retry loop long after the lock came free (each save holds it ~11 ms). Queued in-process
+    // instead (1,000 new photos on dev 21.0 -> 16.4 s). The saves that queue up while one is written now go out
+    // together in the next transaction (ItemSaveBatcher; same A/B 21.0 -> 16.3 s, batches of ~2.5 with 5 workers).
+    // One batcher per service: it is a singleton. Tests: ItemPersistenceOwnedRowTests, ItemSaveBatcherTests.
+    private readonly ItemSaveBatcher<PreparedItem> _saveBatcher;
 
     private readonly IDbContextFactory<JellyfinDbContext> _dbProvider;
     private readonly IServerApplicationHost _appHost;
@@ -50,6 +52,7 @@ public class ItemPersistenceService : IItemPersistenceService
         _dbProvider = dbProvider;
         _appHost = appHost;
         _logger = logger;
+        _saveBatcher = new ItemSaveBatcher<PreparedItem>(WriteItems);
     }
 
     /// <inheritdoc />
@@ -325,7 +328,8 @@ public class ItemPersistenceService : IItemPersistenceService
         ArgumentNullException.ThrowIfNull(items);
         cancellationToken.ThrowIfCancellationRequested();
 
-        var tuples = new List<(BaseItemDto Item, List<Guid>? AncestorIds, BaseItemDto TopParent, IEnumerable<string> UserDataKey, List<string> InheritedTags)>();
+        // Prepared on the caller's thread, in parallel with other saves; only the write below is one at a time.
+        var prepared = new List<PreparedItem>();
         foreach (var item in items.GroupBy(e => e.Id).Select(e => e.Last()).Where(e => e.Id != BaseItemRepository.PlaceholderId))
         {
             var ancestorIds = item.SupportsAncestors ?
@@ -337,11 +341,17 @@ public class ItemPersistenceService : IItemPersistenceService
             var userdataKey = item.GetUserDataKeys();
             var inheritedTags = item.GetInheritedTags();
 
-            tuples.Add((item, ancestorIds, topParent, userdataKey, inheritedTags));
+            prepared.Add(new PreparedItem(item, ancestorIds, topParent, userdataKey, inheritedTags));
         }
 
-        _itemSaveGate.Wait(cancellationToken);
-        using var gate = new ItemSaveGateRelease(); // declared first, so released after the transaction and context
+        _saveBatcher.Save(prepared, cancellationToken);
+    }
+
+    // Writes one batch in one transaction. ItemSaveBatcher calls it one batch at a time.
+    private void WriteItems(IReadOnlyList<PreparedItem> batch)
+    {
+        // Two saves of one item in a batch: the later wins, as when they were written in turn.
+        var tuples = batch.GroupBy(e => e.Item.Id).Select(e => e.Last()).ToList();
         using var context = _dbProvider.CreateDbContext();
         using var transaction = context.Database.BeginTransaction();
 
@@ -458,6 +468,10 @@ public class ItemPersistenceService : IItemPersistenceService
                 .Select(f => f.Id)
                 .ToHashSet()
             : new HashSet<Guid>();
+
+        // An item written in this batch is a valid ancestor too (a new album saved with a new photo in it): the query
+        // above ran before the batch was saved.
+        validAncestorIdsSet.UnionWith(ids);
 
         foreach (var item in tuples)
         {
@@ -826,8 +840,10 @@ public class ItemPersistenceService : IItemPersistenceService
         return list;
     }
 
-    private sealed class ItemSaveGateRelease : IDisposable
-    {
-        public void Dispose() => _itemSaveGate.Release();
-    }
+    private readonly record struct PreparedItem(
+        BaseItemDto Item,
+        List<Guid>? AncestorIds,
+        BaseItemDto TopParent,
+        IEnumerable<string> UserDataKey,
+        List<string> InheritedTags);
 }

@@ -27,6 +27,7 @@ public sealed class ItemPersistenceOwnedRowTests : SqliteDbTestFixture
     // Static so it can go to the fixture's constructor; xUnit runs one test of a class at a time.
     private static readonly TransactionCounter _transactions = new();
 
+    private readonly Mock<ILibraryManager> _libraryManager = new();
     private readonly ItemPersistenceService _service;
     private readonly ILibraryManager? _previousLibraryManager;
     private readonly IServerConfigurationManager? _previousConfigurationManager;
@@ -41,10 +42,9 @@ public sealed class ItemPersistenceOwnedRowTests : SqliteDbTestFixture
         _previousConfigurationManager = BaseItem.ConfigurationManager;
         _previousRecordingsManager = Video.RecordingsManager;
 
-        var libraryManager = new Mock<ILibraryManager>();
-        libraryManager.Setup(l => l.GetCollectionFolders(It.IsAny<BaseItem>()))
+        _libraryManager.Setup(l => l.GetCollectionFolders(It.IsAny<BaseItem>()))
             .Returns([]);
-        BaseItem.LibraryManager = libraryManager.Object;
+        BaseItem.LibraryManager = _libraryManager.Object;
 
         var configurationManager = new Mock<IServerConfigurationManager>();
         configurationManager.Setup(c => c.Configuration).Returns(new ServerConfiguration());
@@ -258,6 +258,47 @@ public sealed class ItemPersistenceOwnedRowTests : SqliteDbTestFixture
         Assert.Equal(1, _transactions.MostOpen);
         using var ctx = CreateDbContext();
         Assert.All(books, book => Assert.Single(ctx.BaseItemProviders.Where(e => e.ItemId.Equals(book.Id))));
+    }
+
+    [Fact]
+    public async Task SaveItems_FromManyThreadsAtOnce_SavesQueuedMeanwhileShareATransaction()
+    {
+        // One save transaction per item held a scan to ~90 saves/s with its workers queued behind it (dev, 2026-12-21).
+        // Saves that queue up while a transaction is open go out together in the next one.
+        var books = Enumerable.Range(0, 6)
+            .Select(i => CreateBook(Guid.NewGuid(), new() { ["Imdb"] = $"tt100{i}" }, []))
+            .ToList();
+        _transactions.HoldMilliseconds = 150;
+        _transactions.Started = 0;
+
+        try
+        {
+            await Task.WhenAll(books.Select(book => Task.Run(() => _service.SaveItems([book], CancellationToken.None), TestContext.Current.CancellationToken)));
+        }
+        finally
+        {
+            _transactions.HoldMilliseconds = 0;
+        }
+
+        Assert.InRange(_transactions.Started, 1, books.Count - 1);
+        using var ctx = CreateDbContext();
+        Assert.All(books, book => Assert.Single(ctx.BaseItemProviders.Where(e => e.ItemId.Equals(book.Id))));
+    }
+
+    [Fact]
+    public void SaveItems_NewFolderAndItsNewChildTogether_KeepsTheChildsAncestorLink()
+    {
+        // A batch can hold a new album and a new photo in it. The ancestor check read the parents from the database
+        // before the batch was written, so the photo lost its link to the album.
+        var folder = new Folder { Id = Guid.NewGuid(), Name = "Album" };
+        var book = CreateBook(Guid.NewGuid(), new() { ["Imdb"] = "tt2000" }, []);
+        book.ParentId = folder.Id;
+        _libraryManager.Setup(l => l.GetItemById(folder.Id)).Returns(folder);
+
+        _service.SaveItems([folder, book], CancellationToken.None);
+
+        using var ctx = CreateDbContext();
+        Assert.Single(ctx.AncestorIds.Where(a => a.ItemId.Equals(book.Id) && a.ParentItemId.Equals(folder.Id)));
     }
 
     [Fact]
