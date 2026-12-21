@@ -15,6 +15,7 @@ using MediaBrowser.Controller.Entities.Audio;
 using MediaBrowser.Controller.Persistence;
 using MediaBrowser.Controller.Playlists;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.ChangeTracking;
 using Microsoft.Extensions.Logging;
 using BaseItemDto = MediaBrowser.Controller.Entities.BaseItem;
 using DbLinkedChildType = Jellyfin.Database.Implementations.Entities.LinkedChildType;
@@ -356,7 +357,8 @@ public class ItemPersistenceService : IItemPersistenceService
         using var transaction = context.Database.BeginTransaction();
 
         var ids = tuples.Select(f => f.Item.Id).ToArray();
-        var existingItems = context.BaseItems.WhereOneOrMany(ids, e => e.Id).Select(f => f.Id).ToHashSet();
+        var storedRows = context.BaseItems.AsNoTracking().WhereOneOrMany(ids, e => e.Id).ToDictionary(e => e.Id);
+        var existingItems = storedRows.Keys.ToHashSet();
 
         foreach (var item in tuples)
         {
@@ -379,7 +381,9 @@ public class ItemPersistenceService : IItemPersistenceService
                     context.BaseItemMetadataFields.AddRange(entity.LockedFields);
                 }
 
-                context.BaseItems.Attach(entity).State = EntityState.Modified;
+                var entry = context.BaseItems.Attach(entity);
+                entry.State = EntityState.Modified;
+                KeepOnlyChangedColumns(entry, storedRows[entity.Id]);
             }
         }
 
@@ -813,6 +817,27 @@ public class ItemPersistenceService : IItemPersistenceService
 
         context.SaveChanges();
         transaction.Commit();
+    }
+
+    // EF's UPDATE of a Modified entity names every column, and SQLite then rewrites every BaseItems index that holds
+    // one of them, changed or not: 1.5-1.8 s per 1,000 photo rows vs 0.16-0.19 s for the columns a refresh changes
+    // (dev's DB, 2026-12-21). Unmarking the columns whose value is what is stored leaves the row the same and the
+    // UPDATE to the changed ones. Tests: ItemPersistenceUpdatedColumnsTests.
+    private static void KeepOnlyChangedColumns(EntityEntry<BaseItemEntity> entry, BaseItemEntity stored)
+    {
+        foreach (var property in entry.Properties)
+        {
+            var metadata = property.Metadata;
+            if (metadata.IsPrimaryKey() || metadata.IsShadowProperty())
+            {
+                continue;
+            }
+
+            if (metadata.GetValueComparer().Equals(property.CurrentValue, metadata.GetGetter().GetClrValue(stored)))
+            {
+                property.IsModified = false;
+            }
+        }
     }
 
     private static List<(ItemValueType MagicNumber, string Value)> GetItemValuesToSave(BaseItemDto item, List<string> inheritedTags)
