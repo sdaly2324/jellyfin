@@ -70,6 +70,42 @@ public sealed partial class BaseItemRepository
         return ApplyOrder(adjacentQuery, filter, context);
     }
 
+    // Cuts the ordered query down to the page. A page sorted by DateCreated first is read in two arms, the real items
+    // and the virtual ones, each in date order straight from IX_BaseItems_TopParentId_Type_IsVirtualItem_DateCreated
+    // and cut at the page's end; the page's ids come from the two merged. With no IsVirtualItem filter that index can't
+    // give date order, so SQLite read and sorted every row of the library for one page: ~0.6 s (3.2 s cold) on dev's
+    // 250,000 photos vs 13-63 ms split (2026-12-21). The page's rows are then read by id: EF can't add navigations to
+    // a UNION. Still one statement. Tests: BaseItemRepositoryLibraryPageQueryTests.
+    private IQueryable<BaseItemEntity> ApplyPage(IQueryable<BaseItemEntity> dbQuery, InternalItemsQuery filter, JellyfinDbContext context)
+    {
+        if (!IsDateCreatedPageOfAllItems(filter))
+        {
+            return ApplyQueryPaging(dbQuery, filter);
+        }
+
+        // Compared with parameters: EF writes a bool constant as NOT ("IsVirtualItem") / "IsVirtualItem", which SQLite
+        // can't match to an index column; "IsVirtualItem" = @p it can.
+        var pageEnd = (filter.StartIndex ?? 0) + filter.Limit!.Value;
+        var real = false;
+        var isVirtual = true;
+        var arms = dbQuery.Where(e => e.IsVirtualItem == real).Take(pageEnd)
+            .Concat(dbQuery.Where(e => e.IsVirtualItem == isVirtual).Take(pageEnd));
+        var pageIds = ApplyQueryPaging(ApplyOrder(arms, filter, context), filter).Select(e => e.Id);
+        return ApplyOrder(PrepareItemQuery(context, filter).Where(e => pageIds.Contains(e.Id)), filter, context);
+    }
+
+    private static bool IsDateCreatedPageOfAllItems(InternalItemsQuery filter)
+    {
+        var orderBy = filter.OrderBy.Where(o => o.OrderBy != ItemSortBy.Default).ToArray();
+        return filter.Limit.HasValue
+            && (filter.IsVirtualItem ?? filter.IsMissing) is null
+            && string.IsNullOrEmpty(filter.SearchTerm)
+            && filter.AdjacentTo.IsNullOrEmpty()
+            && orderBy.Length > 0
+            && orderBy[0].OrderBy == ItemSortBy.DateCreated
+            && orderBy.All(o => o.OrderBy is not ItemSortBy.SeriesDatePlayed and not ItemSortBy.Random);
+    }
+
     private IQueryable<BaseItemEntity> ApplyQueryPaging(IQueryable<BaseItemEntity> dbQuery, InternalItemsQuery filter)
     {
         if (filter.Limit.HasValue || filter.StartIndex.HasValue)

@@ -120,6 +120,72 @@ public sealed class BaseItemRepositoryLibraryPageQueryTests : SqliteDbTestFixtur
         AssertNoCopyOfTheRows(Assert.Single(_capture.Commands, c => c.Text.Contains("LIMIT", StringComparison.Ordinal)));
     }
 
+    [Fact]
+    public void GetItems_DateAddedPage_MergesVirtualAndRealItemsNewestFirst()
+    {
+        var library = Guid.NewGuid();
+        var day = new DateTime(2026, 12, 1, 0, 0, 0, DateTimeKind.Utc);
+        Dictionary<string, Guid> ids;
+        using (var ctx = CreateDbContext())
+        {
+            ids = new Dictionary<string, Guid>
+            {
+                ["Old"] = Add(ctx, "Old", library, day, isVirtual: false).Id,
+                ["Middle virtual"] = Add(ctx, "Middle virtual", library, day.AddDays(1), isVirtual: true).Id,
+                ["New"] = Add(ctx, "New", library, day.AddDays(2), isVirtual: false).Id,
+                ["Newest virtual"] = Add(ctx, "Newest virtual", library, day.AddDays(3), isVirtual: true).Id,
+            };
+            ctx.SaveChanges();
+        }
+
+        var result = _repository.GetItems(DateAddedPage(library, startIndex: 1, limit: 2));
+
+        Assert.Equal([ids["New"], ids["Middle virtual"]], result.Items.Select(i => i.Id));
+        Assert.Equal(4, result.TotalRecordCount);
+        Assert.Equal(
+            [ids["Middle virtual"], ids["Old"]],
+            _repository.GetItemList(DateAddedPage(library, startIndex: 2, limit: 5)).Select(i => i.Id));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void GetItems_DateAddedPage_ReadsInDateOrderFromTheLibrarysDateIndex(bool withTotal)
+    {
+        _capture.Commands.Clear();
+        var page = DateAddedPage(_libraryId, startIndex: 0, limit: 2);
+        page.EnableTotalRecordCount = withTotal;
+        if (withTotal)
+        {
+            _repository.GetItems(page);
+        }
+        else
+        {
+            _repository.GetItemList(page);
+        }
+
+        // With no IsVirtualItem filter the (TopParentId, Type, IsVirtualItem, DateCreated) index can't give date
+        // order, so SQLite read and sorted every row of the library for 100 of them: ~0.6 s (3.2 s cold) on dev's
+        // 250,000 photos vs 13-63 ms read per IsVirtualItem value from that index (2026-12-21).
+        var command = Assert.Single(_capture.Commands, c => c.Text.Contains("LIMIT", StringComparison.Ordinal));
+        var plan = QueryPlan(command);
+        Assert.True(
+            plan.Any(line => line.Contains("USING INDEX IX_BaseItems_TopParentId_Type_IsVirtualItem_DateCreated ", StringComparison.Ordinal)),
+            string.Join('\n', plan) + "\n" + command.Text);
+    }
+
+    // The web's date-added library page: newest first, ties by name descending.
+    private static InternalItemsQuery DateAddedPage(Guid library, int startIndex, int limit) => new()
+    {
+        TopParentIds = [library],
+        IncludeItemTypes = [BaseItemKind.Photo],
+        Recursive = true,
+        OrderBy = [(ItemSortBy.DateCreated, SortOrder.Descending), (ItemSortBy.SortName, SortOrder.Descending)],
+        StartIndex = startIndex,
+        Limit = limit,
+        EnableTotalRecordCount = true
+    };
+
     // What the library page asks for: ParentId = the library + Recursive + IncludeItemTypes=Photo, which
     // LibraryManager turns into TopParentIds.
     private InternalItemsQuery LibraryPage(ItemSortBy sortBy, int limit) => new()
@@ -141,6 +207,14 @@ public sealed class BaseItemRepositoryLibraryPageQueryTests : SqliteDbTestFixtur
     {
         using var ctx = CreateDbContext();
         return SqlCommandCapture.ExplainQueryPlan(ctx.Database.GetDbConnection(), command); // the fixture's open connection
+    }
+
+    private BaseItemEntity Add(Jellyfin.Database.Implementations.JellyfinDbContext ctx, string name, Guid topParentId, DateTime dateCreated, bool isVirtual)
+    {
+        var item = Add(ctx, name, topParentId);
+        item.DateCreated = dateCreated;
+        item.IsVirtualItem = isVirtual;
+        return item;
     }
 
     private BaseItemEntity Add(Jellyfin.Database.Implementations.JellyfinDbContext ctx, string name, Guid topParentId)

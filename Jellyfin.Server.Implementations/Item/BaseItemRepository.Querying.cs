@@ -56,7 +56,7 @@ public sealed partial class BaseItemRepository
             result.TotalRecordCount = CountItems(dbQuery);
         }
 
-        dbQuery = ApplyQueryPaging(dbQuery, filter);
+        dbQuery = ApplyPage(dbQuery, filter, context);
         dbQuery = ApplyNavigations(dbQuery, filter);
 
         result.Items = dbQuery.AsEnumerable().Where(e => e != null).Select(w => DeserializeBaseItem(w, filter.SkipDeserialization)).Where(dto => dto != null).ToArray()!;
@@ -86,7 +86,7 @@ public sealed partial class BaseItemRepository
 
         dbQuery = ApplyGroupingFilter(context, dbQuery, filter);
         dbQuery = ApplyAdjacencyFilter(context, dbQuery, filter);
-        dbQuery = ApplyQueryPaging(dbQuery, filter);
+        dbQuery = ApplyPage(dbQuery, filter, context);
 
         var hasRandomSort = filter.OrderBy.Any(e => e.OrderBy == ItemSortBy.Random);
         if (hasRandomSort)
