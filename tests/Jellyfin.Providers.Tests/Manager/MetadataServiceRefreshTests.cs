@@ -402,7 +402,7 @@ namespace Jellyfin.Providers.Tests.Manager
             Assert.Equal(stampBefore, item.DateLastRefreshed);
         }
 
-        private static TestItem NewStampedTestItem()
+        internal static TestItem NewStampedTestItem()
         {
             var item = new TestItem
             {
@@ -417,7 +417,7 @@ namespace Jellyfin.Providers.Tests.Manager
             return item;
         }
 
-        private static Mock<IProviderManager> NewProviderManager(
+        internal static Mock<IProviderManager> NewProviderManager(
             IMetadataProvider<TestItem>[]? metadataProviders = null,
             IImageProvider[]? imageProviders = null)
         {
@@ -448,7 +448,9 @@ namespace Jellyfin.Providers.Tests.Manager
         /// </summary>
         internal sealed class TestItem : BaseItem
         {
-            public bool Saved { get; private set; }
+            public bool Saved => SaveCount > 0;
+
+            public int SaveCount { get; private set; }
 
             public override bool RequiresRefresh() => false;
 
@@ -462,7 +464,7 @@ namespace Jellyfin.Providers.Tests.Manager
 
             public override Task UpdateToRepositoryAsync(ItemUpdateType updateReason, CancellationToken cancellationToken)
             {
-                Saved = true;
+                SaveCount++;
                 return Task.CompletedTask;
             }
         }
@@ -489,7 +491,7 @@ namespace Jellyfin.Providers.Tests.Manager
                 => RefreshWithProviders(metadata, id, options, providers, ImageProvider, false, CancellationToken.None);
         }
 
-        private sealed class TestItemMetadataService : MetadataService<TestItem, ItemLookupInfo>
+        internal sealed class TestItemMetadataService : MetadataService<TestItem, ItemLookupInfo>
         {
             public TestItemMetadataService(ILibraryManager libraryManager, IProviderManager providerManager, IItemRepository itemRepository)
                 : base(
