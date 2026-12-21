@@ -1094,8 +1094,12 @@ public sealed partial class BaseItemRepository
 
         if (filter.AncestorIds.Length > 0)
         {
+            // Id IN (the ancestors' AncestorIds rows), never e.Parents.Any(...): that correlated EXISTS made SQLite scan
+            // every BaseItems row and check it, 5.5-6.0 s per album cover on a 337k-row library (2026-12-21); this
+            // starts from IX_AncestorIds_ParentItemId, 0.005 s. Test: BaseItemRepositoryAncestorQueryPlanTests.
             var ancestorFilter = filter.AncestorIds.OneOrManyExpressionBuilder<AncestorId, Guid>(f => f.ParentItemId);
-            baseQuery = baseQuery.Where(e => e.Parents!.AsQueryable().Any(ancestorFilter));
+            var descendantIds = context.AncestorIds.Where(ancestorFilter).Select(f => f.ItemId);
+            baseQuery = baseQuery.Where(e => descendantIds.Contains(e.Id));
         }
 
         if (filter.DescendantOfId.HasValue)
