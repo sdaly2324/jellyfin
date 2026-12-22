@@ -22,9 +22,17 @@ namespace Jellyfin.Database.Providers.Sqlite;
 [JellyfinDatabaseProviderKey("Jellyfin-SQLite")]
 public sealed class SqliteDatabaseProvider : IJellyfinDatabaseProvider
 {
+    /// <summary>
+    /// The <c>wal_autocheckpoint</c> every connection gets unless the configuration sets its own: a backstop, twice
+    /// the size at which the background checkpointer restarts the log (<see cref="WalCheckpointer.DefaultRestartFrames"/>).
+    /// </summary>
+    public const int CommitCheckpointPages = 65536;
+
     private const string BackupFolderName = "SQLiteBackups";
     private readonly IApplicationPaths _applicationPaths;
     private readonly ILogger<SqliteDatabaseProvider> _logger;
+    private string? _connectionString;
+    private WalCheckpointer? _checkpointer;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="SqliteDatabaseProvider"/> class.
@@ -39,6 +47,30 @@ public sealed class SqliteDatabaseProvider : IJellyfinDatabaseProvider
 
     /// <inheritdoc/>
     public IDbContextFactory<JellyfinDbContext>? DbContextFactory { get; set; }
+
+    /// <summary>
+    /// Gets how many checkpoints the background checkpointer ran.
+    /// </summary>
+    public int BackgroundCheckpointCount => _checkpointer?.CheckpointCount ?? 0;
+
+    /// <summary>
+    /// Starts checkpointing the write-ahead log in the background, once a second, so that commits don't (see
+    /// <see cref="WalCheckpointer"/>). The server starts it; <see cref="RunShutdownTask"/> stops it.
+    /// </summary>
+    public void StartBackgroundCheckpoints()
+    {
+        if (_connectionString is null)
+        {
+            // Commits still checkpoint past the backstop, so the server runs on without them.
+            _logger.LogWarning("Not checkpointing jellyfin.db in the background: the database provider is not initialised");
+            return;
+        }
+
+        // A scan's writer adds up to ~8,000 frames a second (dev, 2026-12-21): checkpointing once a second let the log
+        // reach the backstop between two tries at restarting it. An idle pass costs ~2-3 ms.
+        _checkpointer ??= new WalCheckpointer(_connectionString, TimeSpan.FromMilliseconds(250), _logger);
+        _checkpointer.Start();
+    }
 
     /// <inheritdoc/>
     public void Initialise(DbContextOptionsBuilder options, DatabaseConfigurationOptions databaseConfiguration)
@@ -74,9 +106,19 @@ public sealed class SqliteDatabaseProvider : IJellyfinDatabaseProvider
         };
 
         var connectionString = sqliteConnectionBuilder.ToString();
+        _connectionString = connectionString;
 
         // Log SQLite connection parameters
         _logger.LogInformation("SQLite connection string: {ConnectionString}", connectionString);
+
+        var customPragma = customOptions?
+            .Where(e => e.Key.StartsWith("#PRAGMA:", StringComparison.OrdinalIgnoreCase))
+            .ToDictionary(e => e.Key["#PRAGMA:".Length..], e => e.Value, StringComparer.OrdinalIgnoreCase)
+            ?? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+        // Checkpoints run in the background (WalCheckpointer); a commit checkpoints only past this backstop, unless
+        // the configuration sets its own.
+        customPragma.TryAdd("wal_autocheckpoint", CommitCheckpointPages.ToString(CultureInfo.InvariantCulture));
 
         options
             .UseSqlite(
@@ -93,7 +135,7 @@ public sealed class SqliteDatabaseProvider : IJellyfinDatabaseProvider
                 GetOption(customOptions, "journalsizelimit", int.Parse, () => 134_217_728),
                 GetOption(customOptions, "tempstoremode", int.Parse, () => 2),
                 GetOption(customOptions, "syncmode", int.Parse, () => 1),
-                customOptions?.Where(e => e.Key.StartsWith("#PRAGMA:", StringComparison.OrdinalIgnoreCase)).ToDictionary(e => e.Key["#PRAGMA:".Length..], e => e.Value) ?? []));
+                customPragma));
 
         var enableSensitiveDataLogging = GetOption(customOptions, "EnableSensitiveDataLogging", e => e.Equals(bool.TrueString, StringComparison.OrdinalIgnoreCase), () => false);
         if (enableSensitiveDataLogging)
@@ -148,6 +190,12 @@ public sealed class SqliteDatabaseProvider : IJellyfinDatabaseProvider
     public async Task RunShutdownTask(CancellationToken cancellationToken)
     {
         // Run before disposing the application. Only a checkpoint: stopping is on a deadline.
+
+        // The background checkpointer first: its checkpoint would make the truncating one below wait.
+        if (_checkpointer is not null)
+        {
+            await _checkpointer.StopAsync().ConfigureAwait(false);
+        }
 
         // Empty the pool first. Anything still parked in it can start reading again between here and the
         // checkpoint, and a reader that holds the write-ahead log open is exactly what makes the truncation

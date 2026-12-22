@@ -12,6 +12,7 @@ using Emby.Server.Implementations;
 using Emby.Server.Implementations.Configuration;
 using Emby.Server.Implementations.Serialization;
 using Jellyfin.Database.Implementations;
+using Jellyfin.Database.Providers.Sqlite;
 using Jellyfin.Server.Extensions;
 using Jellyfin.Server.Helpers;
 using Jellyfin.Server.Implementations.DatabaseConfiguration;
@@ -203,6 +204,14 @@ namespace Jellyfin.Server
                 // Re-use the host service provider in the app host since ASP.NET doesn't allow a custom service collection.
                 appHost.ServiceProvider = _jellyfinHost.Services;
                 PrepareDatabaseProvider(appHost.ServiceProvider);
+
+                // Only the server's own provider: the startup migrations' provider is never shut down, so a
+                // checkpointer it started would run on beside this one for the life of the process (two loops on dev,
+                // 2026-12-21). Commits leave checkpoints to it (WalCheckpointer); RunShutdownTask below stops it.
+                if (appHost.ServiceProvider.GetRequiredService<IJellyfinDatabaseProvider>() is SqliteDatabaseProvider sqliteProvider)
+                {
+                    sqliteProvider.StartBackgroundCheckpoints();
+                }
 
                 if (!string.IsNullOrWhiteSpace(_restoreFromBackup))
                 {
