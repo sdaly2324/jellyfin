@@ -26,6 +26,12 @@ public class PhotoProvider : ICustomMetadataProvider<Photo>, IForcedProvider, IH
     private readonly ILogger<PhotoProvider> _logger;
     private readonly IImageProcessor _imageProcessor;
 
+    // TagLib# 2.3.0 is not thread-safe: TagLib.IFD.IFDReader writes two static, unlocked dictionaries on every EXIF read,
+    // and a library scan reads many photos at once. One collision corrupts a dictionary for the life of the process, after
+    // which every EXIF read throws (2026-12-21: ~72,000 photos saved with no date taken or orientation until a restart).
+    // So only one TagLib read runs at a time.
+    private static readonly Lock _tagLibLock = new();
+
     // Other extensions might cause taglib to hang
     private readonly string[] _includeExtensions = [".jpg", ".jpeg", ".png", ".tiff", ".cr2", ".webp", ".avif"];
 
@@ -65,6 +71,7 @@ public class PhotoProvider : ICustomMetadataProvider<Photo>, IForcedProvider, IH
         {
             try
             {
+                using var tagLibScope = _tagLibLock.EnterScope();
                 using var file = TagLib.File.Create(item.Path);
                 if (file.GetTag(TagTypes.TiffIFD) is IFDTag tag)
                 {
