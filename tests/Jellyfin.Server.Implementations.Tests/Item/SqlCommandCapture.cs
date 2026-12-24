@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using System.Data.Common;
+using System.Diagnostics.CodeAnalysis;
 using System.Linq;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 
@@ -26,6 +27,7 @@ internal sealed class SqlCommandCapture : DbCommandInterceptor
     /// <param name="connection">An open connection to the same database.</param>
     /// <param name="command">The captured command.</param>
     /// <returns>The plan's lines, e.g. "SCAN b" or "CO-ROUTINE b1".</returns>
+    [SuppressMessage("Security", "CA2100:Review SQL queries for security vulnerabilities", Justification = "Test-only: replays SQL that EF Core generated, with its parameters bound; no user input")]
     public static List<string> ExplainQueryPlan(DbConnection connection, CapturedCommand command)
     {
         using var explain = connection.CreateCommand();
