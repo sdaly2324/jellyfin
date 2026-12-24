@@ -15,6 +15,7 @@ using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.MediaEncoding;
 using MediaBrowser.Controller.Persistence;
 using MediaBrowser.Controller.Providers;
+using MediaBrowser.Model.Drawing;
 using MediaBrowser.Model.Entities;
 using MediaBrowser.Model.IO;
 
@@ -100,10 +101,14 @@ namespace MediaBrowser.Providers.MediaInfo
                 }
             }
 
+            // A stream, never the path: ProviderManager.SaveImage deletes every source PATH it saves, which emptied this
+            // per-album cache after each track and made every track of the album run its own ffmpeg. The saver
+            // disposes the stream.
             return new DynamicImageResponse
             {
                 HasImage = true,
-                Path = path
+                Stream = AsyncFile.OpenRead(path),
+                Format = ImageFormat.Jpg
             };
         }
 
