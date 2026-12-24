@@ -547,7 +547,7 @@ namespace MediaBrowser.MediaEncoding.Encoder
             await using (memoryStream.ConfigureAwait(false))
             using (var processWrapper = new ProcessWrapper(process, this))
             {
-                StartProcess(processWrapper);
+                StartProcess(processWrapper, MediaProcessKind.Probe);
                 using var reader = process.StandardOutput;
                 await reader.BaseStream.CopyToAsync(memoryStream, cancellationToken).ConfigureAwait(false);
                 memoryStream.Seek(0, SeekOrigin.Begin);
@@ -800,7 +800,7 @@ namespace MediaBrowser.MediaEncoding.Encoder
             {
                 using (await _thumbnailResourcePool.LockAsync(cancellationToken).ConfigureAwait(false))
                 {
-                    StartProcess(processWrapper);
+                    StartProcess(processWrapper, MediaProcessKind.SingleImage);
 
                     var timeoutMs = _configurationManager.Configuration.ImageExtractionTimeoutMs;
                     if (timeoutMs <= 0)
@@ -1063,7 +1063,7 @@ namespace MediaBrowser.MediaEncoding.Encoder
 
                 using (await _thumbnailResourcePool.LockAsync(cancellationToken).ConfigureAwait(false))
                 {
-                    StartProcess(processWrapper);
+                    StartProcess(processWrapper, MediaProcessKind.LongRunning);
 
                     // Set process priority
                     if (priority.HasValue)
@@ -1151,11 +1151,18 @@ namespace MediaBrowser.MediaEncoding.Encoder
             return time.ToString(@"hh\:mm\:ss\.fff", CultureInfo.InvariantCulture);
         }
 
-        private void StartProcess(ProcessWrapper process)
+        /// <summary>
+        /// Starts a media process. Only a long-running job is lowered to BelowNormal: a probe or a single image is a
+        /// fraction of a second of work that a library scan waits on, and at BelowNormal on a busy machine each one
+        /// took 20+ s (a cover extraction hit its 10 s timeout, which also left the track to be redone next scan).
+        /// </summary>
+        /// <param name="process">The process to start.</param>
+        /// <param name="kind">What the process does, which decides its priority.</param>
+        internal void StartProcess(ProcessWrapper process, MediaProcessKind kind)
         {
             process.Process.Start();
 
-            if (_canSetProcessPriority)
+            if (kind == MediaProcessKind.LongRunning && _canSetProcessPriority)
             {
                 try
                 {
