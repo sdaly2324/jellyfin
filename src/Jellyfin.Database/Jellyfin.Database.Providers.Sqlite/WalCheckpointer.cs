@@ -35,7 +35,9 @@ public sealed class WalCheckpointer
     /// </remarks>
     public const int DefaultRestartFrames = 32768;
 
-    private const int RestartWaitMilliseconds = 50;
+    // How long RESTART waits for readers, in milliseconds (50). A whole literal, not interpolated: CA2100 flags any
+    // CommandText it cannot prove constant.
+    private const string RestartWaitPragma = "PRAGMA busy_timeout=50";
 
     private readonly string _connectionString;
     private readonly TimeSpan _interval;
@@ -159,7 +161,7 @@ public sealed class WalCheckpointer
                 var timeout = connection.CreateCommand();
                 await using (timeout.ConfigureAwait(false))
                 {
-                    timeout.CommandText = FormattableString.Invariant($"PRAGMA busy_timeout={RestartWaitMilliseconds}");
+                    timeout.CommandText = RestartWaitPragma;
                     await timeout.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
                 }
             }
@@ -167,7 +169,16 @@ public sealed class WalCheckpointer
             var command = connection.CreateCommand();
             await using (command.ConfigureAwait(false))
             {
-                command.CommandText = restart ? "PRAGMA wal_checkpoint(RESTART)" : "PRAGMA wal_checkpoint(PASSIVE)";
+                // if/else, not a ternary: CA2100 flags a ternary even when both sides are literals.
+                if (restart)
+                {
+                    command.CommandText = "PRAGMA wal_checkpoint(RESTART)";
+                }
+                else
+                {
+                    command.CommandText = "PRAGMA wal_checkpoint(PASSIVE)";
+                }
+
                 var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
                 await using (reader.ConfigureAwait(false))
                 {
