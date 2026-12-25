@@ -3,6 +3,7 @@
 #pragma warning disable CS1591
 
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
 using System.Net.Http;
@@ -28,6 +29,19 @@ namespace MediaBrowser.Providers.Manager
         where TItemType : BaseItem, IHasLookupInfo<TIdType>, new()
         where TIdType : ItemLookupInfo, new()
     {
+        /// <summary>
+        /// How long a never-stamped item whose lookup failed waits before a Default refresh runs all its providers again.
+        /// </summary>
+        private static readonly TimeSpan _failedLookupRetryDelay = TimeSpan.FromHours(24);
+
+        /// <summary>
+        /// When each never-stamped item's last lookup failed, in memory only: a failed lookup never stamps
+        /// DateLastRefreshed, so without this every Default refresh treated the item as new and asked every provider
+        /// again (2026-12-24: 72 artists back to MusicBrainz after every scan of any library). A restart forgets it,
+        /// so each item still gets one retry per server run; FullRefresh and Replace all retry at once.
+        /// </summary>
+        private readonly ConcurrentDictionary<Guid, DateTime> _failedLookups = new();
+
         protected MetadataService(
             IServerConfigurationManager serverConfigurationManager,
             ILogger<MetadataService<TItemType, TIdType>> logger,
@@ -93,6 +107,10 @@ namespace MediaBrowser.Providers.Manager
 
             var libraryOptions = LibraryManager.GetLibraryOptions(item);
             var isFirstRefresh = item.DateLastRefreshed == DateTime.MinValue;
+
+            // A skipped retry is not a completed lookup: it must not stamp DateLastRefreshed either, or one failure would end
+            // the item's retries for good. Test: MetadataServiceFailedLookupBackoffTests.
+            var lookupBackedOff = isFirstRefresh && HasRecentlyFailedLookup(item.Id);
             var hasRefreshedMetadata = true;
             var hasRefreshedImages = true;
 
@@ -164,7 +182,7 @@ namespace MediaBrowser.Providers.Manager
             // Next run metadata providers
             if (refreshOptions.MetadataRefreshMode != MetadataRefreshMode.None)
             {
-                var providers = GetProviders(item, libraryOptions, refreshOptions, isFirstRefresh, requiresRefresh)
+                var providers = GetProviders(item, libraryOptions, refreshOptions, isFirstRefresh && !lookupBackedOff, requiresRefresh)
                     .ToList();
 
                 if (providers.Count > 0 || isFirstRefresh || requiresRefresh)
@@ -193,6 +211,14 @@ namespace MediaBrowser.Providers.Manager
                     if (result.Failures > 0)
                     {
                         hasRefreshedMetadata = false;
+                        if (isFirstRefresh)
+                        {
+                            _failedLookups[item.Id] = DateTime.UtcNow;
+                        }
+                    }
+                    else
+                    {
+                        _failedLookups.TryRemove(item.Id, out _);
                     }
                 }
             }
@@ -223,7 +249,7 @@ namespace MediaBrowser.Providers.Manager
 
             var refreshStampNeedsSaving = false;
 
-            if (hasRefreshedMetadata && hasRefreshedImages && attemptedFetch)
+            if (hasRefreshedMetadata && hasRefreshedImages && attemptedFetch && !lookupBackedOff)
             {
                 item.DateLastRefreshed = DateTime.UtcNow;
                 updateType |= item.OnMetadataChanged();
@@ -1103,6 +1129,9 @@ namespace MediaBrowser.Providers.Manager
                 }
             }
         }
+
+        private bool HasRecentlyFailedLookup(Guid itemId)
+            => _failedLookups.TryGetValue(itemId, out var failedAt) && DateTime.UtcNow - failedAt < _failedLookupRetryDelay;
 
         private bool HasChanged(BaseItem item, IHasItemChangeMonitor changeMonitor, IDirectoryService directoryService)
         {
