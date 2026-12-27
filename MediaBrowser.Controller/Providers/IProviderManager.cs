@@ -225,10 +225,20 @@ namespace MediaBrowser.Controller.Providers
         /// <summary>
         /// Cancels an item's refresh from the refresh queue: every queued entry for it is removed, and the
         /// refresh running for it now, if any, is cancelled. The queue then carries on with the next item.
+        /// For an artist this includes its lookup from <see cref="QueueArtistLookup"/>. Cancelling a library's scan
+        /// leaves the lookups of the artists it already added.
         /// </summary>
         /// <param name="itemId">The id of the item, e.g. a library.</param>
         /// <returns><c>true</c> if the item was queued or refreshing; <c>false</c> if there was nothing to cancel.</returns>
         bool CancelRefresh(Guid itemId);
+
+        /// <summary>
+        /// Queues a new artist's first online lookup to run in the background, after which the artist has its info and
+        /// pictures. Returns at once, so a library scan doesn't wait for the online providers. An artist whose lookup
+        /// is already waiting or running is not queued twice.
+        /// </summary>
+        /// <param name="artistId">The id of the artist.</param>
+        void QueueArtistLookup(Guid artistId);
 
         void OnRefreshStart(BaseItem item);
 

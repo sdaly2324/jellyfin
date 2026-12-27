@@ -9,6 +9,7 @@ using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Entities.Audio;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.Persistence;
+using MediaBrowser.Controller.Providers;
 using Microsoft.Extensions.Logging;
 
 namespace Emby.Server.Implementations.Library.Validators;
@@ -28,6 +29,7 @@ public class ArtistsValidator
     /// </summary>
     private readonly ILogger<ArtistsValidator> _logger;
     private readonly IItemRepository _itemRepo;
+    private readonly IProviderManager _providerManager;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="ArtistsValidator" /> class.
@@ -35,11 +37,13 @@ public class ArtistsValidator
     /// <param name="libraryManager">The library manager.</param>
     /// <param name="logger">The logger.</param>
     /// <param name="itemRepo">The item repository.</param>
-    public ArtistsValidator(ILibraryManager libraryManager, ILogger<ArtistsValidator> logger, IItemRepository itemRepo)
+    /// <param name="providerManager">The provider manager.</param>
+    public ArtistsValidator(ILibraryManager libraryManager, ILogger<ArtistsValidator> logger, IItemRepository itemRepo, IProviderManager providerManager)
     {
         _libraryManager = libraryManager;
         _logger = logger;
         _itemRepo = itemRepo;
+        _providerManager = providerManager;
     }
 
     /// <summary>
@@ -48,7 +52,7 @@ public class ArtistsValidator
     /// <param name="progress">The progress.</param>
     /// <param name="cancellationToken">The cancellation token.</param>
     /// <returns>Task.</returns>
-    public async Task Run(IProgress<double> progress, CancellationToken cancellationToken)
+    public Task Run(IProgress<double> progress, CancellationToken cancellationToken)
     {
         var names = _itemRepo.GetAllArtistNames();
         var existingArtistIds = _libraryManager.GetItemIds(new InternalItemsQuery
@@ -60,13 +64,15 @@ public class ArtistsValidator
 
         var numComplete = 0;
         var count = names.Count;
-        var refreshed = 0;
+        var queued = 0;
 
         var liveIds = new HashSet<Guid>();
         var unresolved = 0;
 
         foreach (var name in names)
         {
+            cancellationToken.ThrowIfCancellationRequested();
+
             try
             {
                 MusicArtist? item = null;
@@ -88,8 +94,9 @@ public class ArtistsValidator
 
                     if (isNew || neverRefreshed)
                     {
-                        await item.RefreshMetadata(cancellationToken).ConfigureAwait(false);
-                        refreshed++;
+                        // Queued, not awaited: the online providers can take seconds each, and Scan All waited for them all.
+                        _providerManager.QueueArtistLookup(item.Id);
+                        queued++;
                     }
                 }
             }
@@ -100,7 +107,7 @@ public class ArtistsValidator
             catch (Exception ex)
             {
                 unresolved++;
-                _logger.LogError(ex, "Error refreshing {ArtistName}", name);
+                _logger.LogError(ex, "Error resolving {ArtistName}", name);
             }
 
             numComplete++;
@@ -111,7 +118,7 @@ public class ArtistsValidator
             progress.Report(percent);
         }
 
-        _logger.LogInformation("Refreshed metadata for {RefreshedCount} new artists out of {TotalCount} total", refreshed, count);
+        _logger.LogInformation("Queued the lookups of {QueuedCount} new artists out of {TotalCount} total", queued, count);
 
         // Every name that threw is a name whose artist is missing from the live set, and deleting against
         // a live set with holes in it deletes artists the library still refers to. Leave the sweep to a
@@ -124,7 +131,7 @@ public class ArtistsValidator
                 count);
 
             progress.Report(100);
-            return;
+            return Task.CompletedTask;
         }
 
         var deadEntities = _libraryManager.GetItemList(new InternalItemsQuery
@@ -143,5 +150,6 @@ public class ArtistsValidator
         _libraryManager.DeleteItemsUnsafeFast(deadEntities, deleteSourceFiles: true);
 
         progress.Report(100);
+        return Task.CompletedTask;
     }
 }

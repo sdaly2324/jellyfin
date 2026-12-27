@@ -68,6 +68,7 @@ namespace MediaBrowser.Providers.Manager
         private readonly IMemoryCache _memoryCache;
         private readonly IMediaSegmentManager _mediaSegmentManager;
         private readonly ISimilarItemsManager _similarItemsManager;
+        private readonly ArtistLookupQueue _artistLookupQueue;
         private readonly AsyncKeyedLocker<string> _imageSaveLock = new(o =>
         {
             o.PoolSize = 20;
@@ -138,6 +139,7 @@ namespace MediaBrowser.Providers.Manager
             _memoryCache = memoryCache;
             _mediaSegmentManager = mediaSegmentManager;
             _similarItemsManager = similarItemsManager;
+            _artistLookupQueue = new ArtistLookupQueue(libraryManager, fileSystem, logger, _disposeCancellationTokenSource.Token);
 
             CollectionFolder.LibraryOptionsUpdated += OnLibraryOptionsUpdated;
             _configurationManager.ConfigurationUpdated += OnConfigurationUpdated;
@@ -1069,6 +1071,7 @@ namespace MediaBrowser.Providers.Manager
         /// <inheritdoc/>
         public bool CancelRefresh(Guid itemId)
         {
+            var wasLookup = _artistLookupQueue.Cancel(itemId);
             lock (_refreshQueueLock)
             {
                 var wasQueued = false;
@@ -1090,9 +1093,12 @@ namespace MediaBrowser.Providers.Manager
                     _logger.LogInformation("Cancelled the refresh of {ItemId:N} ({Where})", itemId, isRefreshing ? "running" : "queued");
                 }
 
-                return wasQueued || isRefreshing;
+                return wasQueued || isRefreshing || wasLookup;
             }
         }
+
+        /// <inheritdoc/>
+        public void QueueArtistLookup(Guid artistId) => _artistLookupQueue.Enqueue(artistId);
 
         /// <inheritdoc/>
         public void OnRefreshStart(BaseItem item)

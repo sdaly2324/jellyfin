@@ -3,6 +3,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.Persistence;
+using MediaBrowser.Controller.Providers;
 using Microsoft.Extensions.Logging;
 
 namespace Emby.Server.Implementations.Library.Validators;
@@ -18,6 +19,7 @@ public class ArtistsPostScanTask : ILibraryPostScanTask
     private readonly ILibraryManager _libraryManager;
     private readonly ILogger<ArtistsValidator> _logger;
     private readonly IItemRepository _itemRepo;
+    private readonly IProviderManager _providerManager;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="ArtistsPostScanTask" /> class.
@@ -25,14 +27,17 @@ public class ArtistsPostScanTask : ILibraryPostScanTask
     /// <param name="libraryManager">The library manager.</param>
     /// <param name="logger">The logger.</param>
     /// <param name="itemRepo">The item repository.</param>
+    /// <param name="providerManager">The provider manager.</param>
     public ArtistsPostScanTask(
         ILibraryManager libraryManager,
         ILogger<ArtistsValidator> logger,
-        IItemRepository itemRepo)
+        IItemRepository itemRepo,
+        IProviderManager providerManager)
     {
         _libraryManager = libraryManager;
         _logger = logger;
         _itemRepo = itemRepo;
+        _providerManager = providerManager;
     }
 
     /// <summary>
@@ -43,6 +48,6 @@ public class ArtistsPostScanTask : ILibraryPostScanTask
     /// <returns>Task.</returns>
     public Task Run(IProgress<double> progress, CancellationToken cancellationToken)
     {
-        return new ArtistsValidator(_libraryManager, _logger, _itemRepo).Run(progress, cancellationToken);
+        return new ArtistsValidator(_libraryManager, _logger, _itemRepo, _providerManager).Run(progress, cancellationToken);
     }
 }

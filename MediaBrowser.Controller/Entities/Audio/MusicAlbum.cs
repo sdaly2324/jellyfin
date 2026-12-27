@@ -217,6 +217,9 @@ namespace MediaBrowser.Controller.Entities.Audio
 
         private async Task RefreshArtists(MetadataRefreshOptions refreshOptions, CancellationToken cancellationToken)
         {
+            var isScan = refreshOptions.MetadataRefreshMode == MetadataRefreshMode.Default
+                && refreshOptions.ImageRefreshMode == MetadataRefreshMode.Default;
+
             foreach (var i in this.GetAllArtists())
             {
                 // This should not be necessary but we're seeing some cases of it
@@ -229,6 +232,15 @@ namespace MediaBrowser.Controller.Entities.Audio
 
                 if (!artist.IsAccessedByName)
                 {
+                    continue;
+                }
+
+                // A new artist's lookup waits on online providers, which can take seconds each: a scan doesn't wait for it.
+                // Any other refresh is a request for the lookup itself ("Refresh metadata", "Replace all") and runs here.
+                // Test: ArtistLookupQueueTests.
+                if (isScan && artist.DateLastRefreshed == default)
+                {
+                    ProviderManager.QueueArtistLookup(artist.Id);
                     continue;
                 }
 

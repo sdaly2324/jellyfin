@@ -31,6 +31,8 @@ using Xunit;
 
 namespace Jellyfin.Providers.Tests.Manager
 {
+    // RefreshQueueHarness sets the static BaseItem.ProviderManager, as ArtistLookupQueueTests does.
+    [Collection("LibraryManagerTests")]
     public class ProviderManagerTests
     {
         private static readonly ILogger<ProviderManager> _logger = new NullLogger<ProviderManager>();
