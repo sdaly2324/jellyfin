@@ -20,6 +20,7 @@ using MediaBrowser.Model.Dto;
 using MediaBrowser.Model.Entities;
 using MediaBrowser.Model.Extensions;
 using MediaBrowser.Model.MediaInfo;
+using MediaBrowser.Providers.Manager;
 using Microsoft.Extensions.Logging;
 using static Jellyfin.Extensions.StringExtensions;
 
@@ -385,10 +386,7 @@ namespace MediaBrowser.Providers.MediaInfo
                 audio.ParentIndexNumber ??= trackDiscNumber;
             }
 
-            if (track.Date.HasValue)
-            {
-                audio.PremiereDate = track.Date;
-            }
+            audio.PremiereDate = ReleaseDate.KnownOrNull(track.Date) ?? ReleaseDate.KnownOrNull(audio.PremiereDate);
 
             if (trackYear.HasValue)
             {

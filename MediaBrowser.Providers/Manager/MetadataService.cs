@@ -580,18 +580,25 @@ namespace MediaBrowser.Providers.Manager
                 return updateType;
             }
 
-            var date = children.Select(i => i.PremiereDate ?? DateTime.MaxValue).Min();
+            var date = children.Select(i => ReleaseDate.KnownOrNull(i.PremiereDate)).Min();
 
             var originalPremiereDate = item.PremiereDate;
             var originalProductionYear = item.ProductionYear;
 
-            if (date > DateTime.MinValue && date < DateTime.MaxValue)
+            if (date.HasValue)
             {
                 item.PremiereDate = date;
-                item.ProductionYear = date.Year;
+                item.ProductionYear = date.Value.Year;
             }
             else
             {
+                // Year 1 was taken from children without a date, before those were ignored.
+                item.PremiereDate = ReleaseDate.KnownOrNull(item.PremiereDate);
+                if (item.ProductionYear == 1)
+                {
+                    item.ProductionYear = null;
+                }
+
                 var year = children.Select(i => i.ProductionYear ?? 0).Min();
 
                 if (year > 0)
