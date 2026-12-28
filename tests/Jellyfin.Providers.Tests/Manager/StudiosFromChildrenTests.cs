@@ -22,17 +22,13 @@ namespace Jellyfin.Providers.Tests.Manager;
 
 public class StudiosFromChildrenTests
 {
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void UpdateFromChildren_NoSongHasALabel_KeepsTheAlbumsOwn(bool songsFromDatabase)
+    [Fact]
+    public void UpdateFromChildren_NoSongHasALabel_KeepsTheAlbumsOwn()
     {
         // Songs never get a label from their file, so taking theirs wiped the album's at every refresh.
-        // A song without one comes back from the database with one blank studio (BaseItemMapper splits an empty text).
-        string[] none = songsFromDatabase ? [string.Empty] : [];
         var album = new MusicAlbum { Studios = ["Atlantic"] };
 
-        new TestAlbumMetadataService().UpdateFromChildren(album, Songs(none, none));
+        new TestAlbumMetadataService().UpdateFromChildren(album, Songs([], []));
 
         Assert.Equal(["Atlantic"], album.Studios);
     }

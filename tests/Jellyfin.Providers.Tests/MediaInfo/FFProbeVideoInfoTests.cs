@@ -123,6 +123,26 @@ public class FFProbeVideoInfoTests
         Assert.Null(video.PremiereDate);
     }
 
+    [Fact]
+    public void FetchEmbeddedInfo_NoStudio_TakesTheFilesLabel()
+    {
+        var video = new MusicVideo();
+
+        _fFProbeVideoInfo.FetchEmbeddedInfo(video, new() { Studios = ["Columbia"] }, CreateRefreshOptions(false), new LibraryOptions());
+
+        Assert.Equal(["Columbia"], video.Studios);
+    }
+
+    [Fact]
+    public void FetchEmbeddedInfo_HasStudio_KeepsIt()
+    {
+        var video = new MusicVideo { Studios = ["Soul Train"] };
+
+        _fFProbeVideoInfo.FetchEmbeddedInfo(video, new() { Studios = ["Columbia"] }, CreateRefreshOptions(false), new LibraryOptions());
+
+        Assert.Equal(["Soul Train"], video.Studios);
+    }
+
     private static MediaBrowser.Model.MediaInfo.MediaInfo CreateMediaInfoWithDates()
         => new()
         {

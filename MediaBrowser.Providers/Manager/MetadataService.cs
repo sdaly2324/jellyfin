@@ -654,8 +654,7 @@ namespace MediaBrowser.Providers.Manager
                     .Distinct(StringComparer.OrdinalIgnoreCase)
                     .ToArray();
 
-                // A child without studios comes back from the database with one blank studio.
-                if (KeepStudiosWhenChildrenHaveNone && childrenStudios.All(string.IsNullOrWhiteSpace))
+                if (KeepStudiosWhenChildrenHaveNone && childrenStudios.Length == 0)
                 {
                     return updateType;
                 }

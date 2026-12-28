@@ -144,7 +144,7 @@ public static class BaseItemMapper
         }
 
         dto.ProductionLocations = entity.ProductionLocations?.Split('|', StringSplitOptions.RemoveEmptyEntries) ?? [];
-        dto.Studios = entity.Studios?.Split('|') ?? [];
+        dto.Studios = entity.Studios?.Split('|', StringSplitOptions.RemoveEmptyEntries) ?? [];
         dto.Tags = string.IsNullOrWhiteSpace(entity.Tags) ? [] : entity.Tags.Split('|');
 
         if (dto is IHasProgramAttributes hasProgramAttributes)
