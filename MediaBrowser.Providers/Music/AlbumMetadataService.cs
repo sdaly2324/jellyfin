@@ -55,6 +55,13 @@ public class AlbumMetadataService : MetadataService<MusicAlbum, AlbumInfo>
     protected override bool EnableUpdatingStudiosFromChildren => true;
 
     /// <inheritdoc />
+    /// <remarks>
+    /// A song never gets a label from its file (AudioFileProber reads the publisher for audiobooks only), so taking the
+    /// songs' wiped the album's label at every refresh.
+    /// </remarks>
+    protected override bool KeepStudiosWhenChildrenHaveNone => true;
+
+    /// <inheritdoc />
     protected override IReadOnlyList<BaseItem> GetChildrenForMetadataUpdates(MusicAlbum item)
         => item.GetRecursiveChildren(i => i is Audio);
 

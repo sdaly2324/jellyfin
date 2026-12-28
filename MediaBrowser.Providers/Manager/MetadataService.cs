@@ -83,6 +83,11 @@ namespace MediaBrowser.Providers.Manager
 
         protected virtual bool EnableUpdatingStudiosFromChildren => false;
 
+        /// <summary>
+        /// Gets a value indicating whether an item keeps its own studios when none of its children has one.
+        /// </summary>
+        protected virtual bool KeepStudiosWhenChildrenHaveNone => false;
+
         protected virtual bool EnableUpdatingOfficialRatingFromChildren => false;
 
         public virtual int Order => 0;
@@ -645,9 +650,17 @@ namespace MediaBrowser.Providers.Manager
             {
                 var currentList = item.Studios;
 
-                item.Studios = children.SelectMany(i => i.Studios)
+                var childrenStudios = children.SelectMany(i => i.Studios)
                     .Distinct(StringComparer.OrdinalIgnoreCase)
                     .ToArray();
+
+                // A child without studios comes back from the database with one blank studio.
+                if (KeepStudiosWhenChildrenHaveNone && childrenStudios.All(string.IsNullOrWhiteSpace))
+                {
+                    return updateType;
+                }
+
+                item.Studios = childrenStudios;
 
                 if (currentList.Length != item.Studios.Length || !currentList.Order().SequenceEqual(item.Studios.Order(), StringComparer.OrdinalIgnoreCase))
                 {
