@@ -445,11 +445,7 @@ namespace MediaBrowser.MediaEncoding.Probing
                     switch (reader.Name)
                     {
                         case "key":
-                            if (!string.IsNullOrWhiteSpace(currentKey))
-                            {
-                                ProcessPairs(currentKey, pairs, info);
-                            }
-
+                            ProcessCurrentKey();
                             currentKey = reader.ReadElementContentAsString();
                             pairs = new List<NameValuePair>();
                             break;
@@ -489,6 +485,17 @@ namespace MediaBrowser.MediaEncoding.Probing
                 else
                 {
                     reader.Read();
+                }
+            }
+
+            // No key follows the last one
+            ProcessCurrentKey();
+
+            void ProcessCurrentKey()
+            {
+                if (!string.IsNullOrWhiteSpace(currentKey))
+                {
+                    ProcessPairs(currentKey, pairs, info);
                 }
             }
         }
@@ -541,51 +548,31 @@ namespace MediaBrowser.MediaEncoding.Probing
 
         private static void ProcessPairs(string key, List<NameValuePair> pairs, MediaInfo info)
         {
-            List<BaseItemPerson> peoples = new List<BaseItemPerson>();
-            var distinctPairs = pairs.Select(p => p.Value)
+            var distinctNames = pairs.Select(p => p.Value)
                     .Where(i => !string.IsNullOrWhiteSpace(i))
                     .Trimmed()
                     .Distinct(StringComparer.OrdinalIgnoreCase);
 
             if (string.Equals(key, "studio", StringComparison.OrdinalIgnoreCase))
             {
-                info.Studios = distinctPairs.ToArray();
+                info.Studios = distinctNames.ToArray();
             }
             else if (string.Equals(key, "screenwriters", StringComparison.OrdinalIgnoreCase))
             {
-                foreach (var pair in distinctPairs)
-                {
-                    peoples.Add(new BaseItemPerson
-                    {
-                        Name = pair,
-                        Type = PersonKind.Writer
-                    });
-                }
+                AddPeople(PersonKind.Writer);
             }
             else if (string.Equals(key, "producers", StringComparison.OrdinalIgnoreCase))
             {
-                foreach (var pair in distinctPairs)
-                {
-                    peoples.Add(new BaseItemPerson
-                    {
-                        Name = pair,
-                        Type = PersonKind.Producer
-                    });
-                }
+                AddPeople(PersonKind.Producer);
             }
             else if (string.Equals(key, "directors", StringComparison.OrdinalIgnoreCase))
             {
-                foreach (var pair in distinctPairs)
-                {
-                    peoples.Add(new BaseItemPerson
-                    {
-                        Name = pair,
-                        Type = PersonKind.Director
-                    });
-                }
+                AddPeople(PersonKind.Director);
             }
 
-            info.People = peoples.ToArray();
+            // Each key holds one group of people: add it to the groups read before it
+            void AddPeople(PersonKind kind)
+                => info.People = [.. info.People, .. distinctNames.Select(name => new BaseItemPerson { Name = name, Type = kind })];
         }
 
         private static NameValuePair GetNameValuePair(XmlReader reader)

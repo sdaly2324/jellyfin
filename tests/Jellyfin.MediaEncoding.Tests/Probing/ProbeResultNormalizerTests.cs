@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
@@ -288,6 +289,48 @@ namespace Jellyfin.MediaEncoding.Tests.Probing
 
             Assert.Equal("mkv", res.Container);
             Assert.Equal(3, res.MediaStreams.Count);
+        }
+
+        [Fact]
+        public void GetMediaInfo_ITunesCredits_KeepsEveryGroupOfPeople()
+        {
+            var info = GetVideoInfoFromITunesTag(
+                "<key>producers</key><array><dict><key>name</key><string>Ann Producer</string></dict></array>"
+                + "<key>screenwriters</key><array><dict><key>name</key><string>Bob Both</string></dict></array>"
+                + "<key>directors</key><array><dict><key>name</key><string>Bob Both</string></dict><dict><key>name</key><string>Cat Director</string></dict></array>"
+                + "<key>studio</key><string>Some Label</string>"
+                + "<key>asset-info</key><string>music video</string>");
+
+            Assert.Equal(
+                [("Ann Producer", PersonKind.Producer), ("Bob Both", PersonKind.Writer), ("Bob Both", PersonKind.Director), ("Cat Director", PersonKind.Director)],
+                info.People.Select(p => (p.Name, p.Type)));
+            Assert.Equal(["Some Label"], info.Studios);
+        }
+
+        [Fact]
+        public void GetMediaInfo_ITunesCredits_ReadsTheLastEntry()
+        {
+            var info = GetVideoInfoFromITunesTag("<key>directors</key><array><dict><key>name</key><string>Cat Director</string></dict></array>");
+
+            var director = Assert.Single(info.People);
+            Assert.Equal("Cat Director", director.Name);
+            Assert.Equal(PersonKind.Director, director.Type);
+        }
+
+        private MediaInfo GetVideoInfoFromITunesTag(string dictContent)
+        {
+            var probeResult = new InternalMediaInfoResult
+            {
+                Format = new MediaFormatInfo
+                {
+                    Tags = new Dictionary<string, string>
+                    {
+                        ["iTunMOVI"] = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist version=\"1.0\"><dict>" + dictContent + "</dict></plist>"
+                    }
+                }
+            };
+
+            return _probeResultNormalizer.GetMediaInfo(probeResult, VideoType.VideoFile, false, "clip.mp4", MediaProtocol.File);
         }
 
         [Fact]
