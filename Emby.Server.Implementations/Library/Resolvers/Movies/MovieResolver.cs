@@ -284,7 +284,8 @@ namespace Emby.Server.Implementations.Library.Resolvers.Movies
                 ExtraFiles = leftOver
             };
 
-            var isInMixedFolder = resolverResult.Count > 1 || parent?.IsTopParent == true;
+            // A music video never owns its folder: the folder is the artist's, even with a single clip in it
+            var isInMixedFolder = resolverResult.Count > 1 || parent?.IsTopParent == true || collectionType == CollectionType.musicvideos;
 
             foreach (var video in resolverResult)
             {
@@ -476,7 +477,9 @@ namespace Emby.Server.Implementations.Library.Resolvers.Movies
                 new MultiItemResolverResult();
 
             var isPhotosCollection = collectionType == CollectionType.homevideos || collectionType == CollectionType.photos;
-            if (!isPhotosCollection && result.Items.Count == 1)
+            // A folder of music videos is an artist: it stays a folder even when it holds a single clip
+            var isMusicVideosCollection = collectionType == CollectionType.musicvideos;
+            if (!isPhotosCollection && !isMusicVideosCollection && result.Items.Count == 1)
             {
                 var videoPath = result.Items[0].Path;
                 var hasPhotos = photos.Any(i => !PhotoResolver.IsOwnedByResolvedMedia(videoPath, i.Name));

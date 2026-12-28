@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Linq;
 using Emby.Naming.Common;
 using Emby.Naming.Video;
 using Emby.Server.Implementations.Library.Resolvers.Movies;
@@ -11,6 +12,7 @@ using MediaBrowser.Controller.Entities.TV;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.Providers;
 using MediaBrowser.Model.Configuration;
+using MediaBrowser.Model.Entities;
 using MediaBrowser.Model.IO;
 using Microsoft.Extensions.Logging;
 using Moq;
@@ -198,5 +200,60 @@ public class MovieResolverTests
         };
 
         Assert.Null(resolver.ResolvePath(args));
+    }
+
+    [Theory]
+    [InlineData("Falco - Rock Me Amadeus.mp4")]
+    [InlineData("Falco - 1080p.mp4", "Falco - 720p.mp4")] // two versions of one clip
+    public void ResolvePath_MusicVideoArtistFolderWithOneClip_StaysAFolder(params string[] fileNames)
+        => Assert.Null(ResolveMusicVideoFolder(fileNames));
+
+    [Fact]
+    public void ResolveMultiple_OnlyClipInMusicVideoArtistFolder_IsInMixedFolder()
+    {
+        // Otherwise the clip takes the artist's folder.jpg and logo, and deleting the clip deletes the artist folder
+        var movieResolver = new MovieResolver(Mock.Of<IImageProcessor>(), Mock.Of<ILogger<MovieResolver>>(), _namingOptions, Mock.Of<IDirectoryService>(), _videoListResolver);
+        var files = new List<FileSystemMetadata>
+        {
+            new() { FullName = "/media/Falco/Rock Me Amadeus.mp4", Name = "Rock Me Amadeus.mp4" }
+        };
+
+        var result = movieResolver.ResolveMultiple(new Folder { Path = "/media/Falco" }, files, CollectionType.musicvideos, Mock.Of<IDirectoryService>());
+
+        Assert.True(Assert.Single(result.Items).IsInMixedFolder);
+    }
+
+    [Fact]
+    public void ResolvePath_MusicVideoDvdFolder_ResolvesToOneDvd()
+    {
+        var video = Assert.IsType<MusicVideo>(ResolveMusicVideoFolder("VIDEO_TS.IFO", "VTS_01_1.VOB"));
+
+        Assert.Equal(VideoType.Dvd, video.VideoType);
+    }
+
+    private static BaseItem? ResolveMusicVideoFolder(params string[] fileNames)
+    {
+        var libraryManager = new Mock<ILibraryManager>();
+        libraryManager.Setup(m => m.GetLibraryOptions(It.IsAny<BaseItem>())).Returns(new LibraryOptions());
+        libraryManager.Setup(m => m.IgnoreFile(It.IsAny<FileSystemMetadata>(), It.IsAny<BaseItem>())).Returns(false);
+
+        var resolver = new MovieResolver(Mock.Of<IImageProcessor>(), Mock.Of<ILogger<MovieResolver>>(), _namingOptions, Mock.Of<IDirectoryService>(), _videoListResolver);
+        var args = new ItemResolveArgs(
+            Mock.Of<IServerApplicationPaths>(),
+            libraryManager.Object)
+        {
+            Parent = new Folder(),
+            CollectionType = CollectionType.musicvideos,
+            FileInfo = new FileSystemMetadata
+            {
+                FullName = "/media/Falco",
+                IsDirectory = true
+            },
+            FileSystemChildren = fileNames
+                .Select(name => new FileSystemMetadata { FullName = "/media/Falco/" + name, Name = name })
+                .ToArray()
+        };
+
+        return resolver.ResolvePath(args);
     }
 }
