@@ -177,6 +177,10 @@ namespace MediaBrowser.Providers.MediaInfo
             var libraryOptions = _libraryManager.GetLibraryOptions(audio);
             Track track = new Track(audio.Path);
 
+            // Music: a value in the file replaces Jellyfin's on every read, and an empty tag never erases one.
+            // Audiobooks: Jellyfin's value stays until a "Replace all metadata" refresh.
+            var isAudioBook = audio is AudioBook;
+
             if (track.MetadataFormats
                 .All(mf => string.Equals(mf.ShortName, "ID3v1", StringComparison.OrdinalIgnoreCase)))
             {
@@ -244,8 +248,6 @@ namespace MediaBrowser.Providers.MediaInfo
                     performers = performers.SelectMany(p => SplitWithCustomDelimiter(p, libraryOptions.GetCustomTagDelimiters(), libraryOptions.DelimiterWhitelist)).ToArray();
                 }
 
-                var isAudioBook = audio is AudioBook;
-
                 if (isAudioBook)
                 {
                     // For audiobooks: AlbumArtists/Performers = Author, NARRATOR tag = Narrator,
@@ -298,29 +300,26 @@ namespace MediaBrowser.Providers.MediaInfo
                 }
                 else
                 {
-                    // Standard music track handling
+                    // Standard music track handling. A blank name counts as no name, or it would replace a real one below.
+                    albumArtists = albumArtists.Where(a => !string.IsNullOrWhiteSpace(a)).ToArray();
+                    performers = performers.Where(p => !string.IsNullOrWhiteSpace(p)).ToArray();
+
                     foreach (var albumArtist in albumArtists)
                     {
-                        if (!string.IsNullOrWhiteSpace(albumArtist))
+                        PeopleHelper.AddPerson(people, new PersonInfo
                         {
-                            PeopleHelper.AddPerson(people, new PersonInfo
-                            {
-                                Name = albumArtist,
-                                Type = PersonKind.AlbumArtist
-                            });
-                        }
+                            Name = albumArtist,
+                            Type = PersonKind.AlbumArtist
+                        });
                     }
 
                     foreach (var performer in performers)
                     {
-                        if (!string.IsNullOrWhiteSpace(performer))
+                        PeopleHelper.AddPerson(people, new PersonInfo
                         {
-                            PeopleHelper.AddPerson(people, new PersonInfo
-                            {
-                                Name = performer,
-                                Type = PersonKind.Artist
-                            });
-                        }
+                            Name = performer,
+                            Type = PersonKind.Artist
+                        });
                     }
 
                     if (!string.IsNullOrWhiteSpace(trackComposer))
@@ -341,12 +340,9 @@ namespace MediaBrowser.Providers.MediaInfo
 
                 _libraryManager.UpdatePeople(audio, people);
 
-                if (options.ReplaceAllMetadata && performers.Length != 0)
-                {
-                    audio.Artists = performers;
-                }
-                else if (!options.ReplaceAllMetadata
-                         && (audio.Artists is null || audio.Artists.Count == 0))
+                var fileNamesWin = !isAudioBook || options.ReplaceAllMetadata;
+
+                if (fileNamesWin ? performers.Length != 0 : audio.Artists is null || audio.Artists.Count == 0)
                 {
                     audio.Artists = performers;
                 }
@@ -357,12 +353,7 @@ namespace MediaBrowser.Providers.MediaInfo
                     albumArtists = performers;
                 }
 
-                if (options.ReplaceAllMetadata && albumArtists.Length != 0)
-                {
-                    audio.AlbumArtists = albumArtists;
-                }
-                else if (!options.ReplaceAllMetadata
-                         && (audio.AlbumArtists is null || audio.AlbumArtists.Count == 0))
+                if (fileNamesWin ? albumArtists.Length != 0 : audio.AlbumArtists is null || audio.AlbumArtists.Count == 0)
                 {
                     audio.AlbumArtists = albumArtists;
                 }
@@ -373,7 +364,13 @@ namespace MediaBrowser.Providers.MediaInfo
                 audio.Name = trackTitle;
             }
 
-            if (options.ReplaceAllMetadata)
+            if (!isAudioBook)
+            {
+                audio.Album = string.IsNullOrEmpty(trackAlbum) ? audio.Album : trackAlbum;
+                audio.IndexNumber = trackTrackNumber ?? audio.IndexNumber;
+                audio.ParentIndexNumber = trackDiscNumber ?? audio.ParentIndexNumber;
+            }
+            else if (options.ReplaceAllMetadata)
             {
                 audio.Album = trackAlbum;
                 audio.IndexNumber = trackTrackNumber;
@@ -418,7 +415,10 @@ namespace MediaBrowser.Providers.MediaInfo
 
                 genres = genres.Trimmed().Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
 
-                if (options.ReplaceAllMetadata || audio.Genres is null || audio.Genres.Length == 0 || audio.Genres.All(string.IsNullOrWhiteSpace))
+                var takesFileGenres = isAudioBook
+                    ? options.ReplaceAllMetadata || audio.Genres is null || audio.Genres.All(string.IsNullOrWhiteSpace)
+                    : genres.Any(g => !string.IsNullOrEmpty(g));
+                if (takesFileGenres)
                 {
                     audio.Genres = genres;
                 }
@@ -491,7 +491,11 @@ namespace MediaBrowser.Providers.MediaInfo
                 }
             }
 
-            if (options.ReplaceAllMetadata || !audio.TryGetProviderId(MetadataProvider.MusicBrainzArtist, out _))
+            // TrySetProviderId ignores an empty or malformed id, so reading one never erases what is there.
+            bool TakesFileId(MetadataProvider provider)
+                => !isAudioBook || options.ReplaceAllMetadata || !audio.TryGetProviderId(provider, out _);
+
+            if (TakesFileId(MetadataProvider.MusicBrainzArtist))
             {
                 if ((TryGetSanitizedAdditionalFields(track, "MUSICBRAINZ_ARTISTID", out var musicBrainzArtistTag)
                      || TryGetSanitizedAdditionalFields(track, "MusicBrainz Artist Id", out musicBrainzArtistTag))
@@ -502,7 +506,7 @@ namespace MediaBrowser.Providers.MediaInfo
                 }
             }
 
-            if (options.ReplaceAllMetadata || !audio.TryGetProviderId(MetadataProvider.MusicBrainzAlbumArtist, out _))
+            if (TakesFileId(MetadataProvider.MusicBrainzAlbumArtist))
             {
                 if ((TryGetSanitizedAdditionalFields(track, "MUSICBRAINZ_ALBUMARTISTID", out var musicBrainzReleaseArtistIdTag)
                      || TryGetSanitizedAdditionalFields(track, "MusicBrainz Album Artist Id", out musicBrainzReleaseArtistIdTag))
@@ -513,7 +517,7 @@ namespace MediaBrowser.Providers.MediaInfo
                 }
             }
 
-            if (options.ReplaceAllMetadata || !audio.TryGetProviderId(MetadataProvider.MusicBrainzAlbum, out _))
+            if (TakesFileId(MetadataProvider.MusicBrainzAlbum))
             {
                 if ((TryGetSanitizedAdditionalFields(track, "MUSICBRAINZ_ALBUMID", out var musicBrainzReleaseIdTag)
                      || TryGetSanitizedAdditionalFields(track, "MusicBrainz Album Id", out musicBrainzReleaseIdTag))
@@ -524,7 +528,7 @@ namespace MediaBrowser.Providers.MediaInfo
                 }
             }
 
-            if (options.ReplaceAllMetadata || !audio.TryGetProviderId(MetadataProvider.MusicBrainzReleaseGroup, out _))
+            if (TakesFileId(MetadataProvider.MusicBrainzReleaseGroup))
             {
                 if ((TryGetSanitizedAdditionalFields(track, "MUSICBRAINZ_RELEASEGROUPID", out var musicBrainzReleaseGroupIdTag)
                      || TryGetSanitizedAdditionalFields(track, "MusicBrainz Release Group Id", out musicBrainzReleaseGroupIdTag))
@@ -535,7 +539,7 @@ namespace MediaBrowser.Providers.MediaInfo
                 }
             }
 
-            if (options.ReplaceAllMetadata || !audio.TryGetProviderId(MetadataProvider.MusicBrainzTrack, out _))
+            if (TakesFileId(MetadataProvider.MusicBrainzTrack))
             {
                 if ((TryGetSanitizedAdditionalFields(track, "MUSICBRAINZ_RELEASETRACKID", out var trackMbId)
                      || TryGetSanitizedAdditionalFields(track, "MusicBrainz Release Track Id", out trackMbId))
@@ -546,7 +550,7 @@ namespace MediaBrowser.Providers.MediaInfo
                 }
             }
 
-            if (options.ReplaceAllMetadata || !audio.TryGetProviderId(MetadataProvider.MusicBrainzRecording, out _))
+            if (TakesFileId(MetadataProvider.MusicBrainzRecording))
             {
                 if ((TryGetSanitizedAdditionalFields(track, "MUSICBRAINZ_TRACKID", out var recordingMbId)
                      || TryGetSanitizedAdditionalFields(track, "MusicBrainz Track Id", out recordingMbId))
