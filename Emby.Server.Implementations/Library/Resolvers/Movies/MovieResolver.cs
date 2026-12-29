@@ -491,7 +491,13 @@ namespace Emby.Server.Implementations.Library.Resolvers.Movies
                     movie.IsInMixedFolder = false;
                     if (collectionType == CollectionType.movies || collectionType is null)
                     {
-                        movie.Name = Path.GetFileName(movie.ContainingFolderPath);
+                        // Only the file has a year: the folder is a category holding one movie, so the file's title stays.
+                        // Movie.GetLookupInfo applies the same rule to the name it searches for.
+                        var folderName = Path.GetFileName(movie.ContainingFolderPath);
+                        if (movie.ProductionYear is null || VideoResolver.CleanDateTime(folderName, NamingOptions).Year.HasValue)
+                        {
+                            movie.Name = folderName;
+                        }
                     }
 
                     return movie;

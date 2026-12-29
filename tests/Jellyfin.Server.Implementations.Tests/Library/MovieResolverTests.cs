@@ -231,8 +231,26 @@ public class MovieResolverTests
         Assert.Equal(VideoType.Dvd, video.VideoType);
     }
 
-    private static BaseItem? ResolveMusicVideoFolder(params string[] fileNames)
+    [Theory]
+    [InlineData("Jeannie", "Ebenezer (2026).mkv", "Ebenezer")] // a category folder down to one movie
+    [InlineData("Film noir", "Lured (1947) [tmdbid-30308].mkv", "Lured")]
+    [InlineData("Ebenezer (2026)", "ebnzr.2026.1080p.x264-GRP.mkv", "Ebenezer (2026)")] // both have a year
+    [InlineData("Ebenezer (2026)", "movie.mkv", "Ebenezer (2026)")]
+    [InlineData("Ebenezer", "movie.mkv", "Ebenezer")] // neither has a year
+    public void ResolvePath_MovieFolderWithOneMovie_IsNamedAfterTheFileOnlyWhenJustTheFileHasAYear(string folderName, string fileName, string expectedName)
     {
+        var movie = Assert.IsType<Movie>(ResolveFolder(folderName, CollectionType.movies, fileName));
+
+        Assert.Equal(expectedName, movie.Name);
+        Assert.False(movie.IsInMixedFolder); // the folder's pictures and extras stay the movie's
+    }
+
+    private static BaseItem? ResolveMusicVideoFolder(params string[] fileNames)
+        => ResolveFolder("Falco", CollectionType.musicvideos, fileNames);
+
+    private static BaseItem? ResolveFolder(string folderName, CollectionType collectionType, params string[] fileNames)
+    {
+        var folderPath = "/media/" + folderName;
         var libraryManager = new Mock<ILibraryManager>();
         libraryManager.Setup(m => m.GetLibraryOptions(It.IsAny<BaseItem>())).Returns(new LibraryOptions());
         libraryManager.Setup(m => m.IgnoreFile(It.IsAny<FileSystemMetadata>(), It.IsAny<BaseItem>())).Returns(false);
@@ -243,14 +261,14 @@ public class MovieResolverTests
             libraryManager.Object)
         {
             Parent = new Folder(),
-            CollectionType = CollectionType.musicvideos,
+            CollectionType = collectionType,
             FileInfo = new FileSystemMetadata
             {
-                FullName = "/media/Falco",
+                FullName = folderPath,
                 IsDirectory = true
             },
             FileSystemChildren = fileNames
-                .Select(name => new FileSystemMetadata { FullName = "/media/Falco/" + name, Name = name })
+                .Select(name => new FileSystemMetadata { FullName = folderPath + "/" + name, Name = name })
                 .ToArray()
         };
 

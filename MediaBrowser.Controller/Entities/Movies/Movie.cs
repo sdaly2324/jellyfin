@@ -77,6 +77,14 @@ namespace MediaBrowser.Controller.Entities.Movies
                         // if the folder has the file extension, strip it
                         name = System.IO.Path.GetFileNameWithoutExtension(name);
                     }
+
+                    // Only the file has a year: the folder is a category holding one movie, so the file has the title.
+                    // MovieResolver applies the same rule to the name it shows.
+                    var fileName = System.IO.Path.GetFileNameWithoutExtension(Path);
+                    if (LibraryManager.ParseName(fileName).Year.HasValue && !LibraryManager.ParseName(name).Year.HasValue)
+                    {
+                        name = fileName;
+                    }
                 }
 
                 info.Name = name;
