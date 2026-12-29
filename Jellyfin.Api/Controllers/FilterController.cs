@@ -216,11 +216,7 @@ public class FilterController : BaseJellyfinApiController
             streamLanguageQuery.IncludeItemTypes = [.. includeItemTypes, BaseItemKind.Episode];
         }
 
-        if (includeItemTypes.Length == 1
-            && (includeItemTypes[0] == BaseItemKind.MusicAlbum
-                || includeItemTypes[0] == BaseItemKind.MusicVideo
-                || includeItemTypes[0] == BaseItemKind.MusicArtist
-                || includeItemTypes[0] == BaseItemKind.Audio))
+        if (HasMusicGenres(includeItemTypes, parentItem))
         {
             filters.Genres = _libraryManager.GetMusicGenres(genreQuery).Items.Select(i => new NameGuidPair
             {
@@ -273,5 +269,22 @@ public class FilterController : BaseJellyfinApiController
         }
 
         return filters;
+    }
+
+    /// <summary>
+    /// Whether the genres of the items asked for are music genres, which are kept apart from the genres of movies and shows.
+    /// </summary>
+    /// <param name="includeItemTypes">The item types asked for; a client browsing a library by folder may name none.</param>
+    /// <param name="parentItem">The library, or a folder in one, the items are in.</param>
+    /// <returns><c>true</c> if they are music genres; otherwise <c>false</c>.</returns>
+    private bool HasMusicGenres(BaseItemKind[] includeItemTypes, BaseItem? parentItem)
+    {
+        if (includeItemTypes is [BaseItemKind.MusicAlbum or BaseItemKind.MusicVideo or BaseItemKind.MusicArtist or BaseItemKind.Audio])
+        {
+            return true;
+        }
+
+        return parentItem is not null
+            && _libraryManager.GetContentType(parentItem) is (CollectionType.music or CollectionType.musicvideos);
     }
 }
