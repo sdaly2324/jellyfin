@@ -646,52 +646,54 @@ public sealed partial class BaseItemRepository
 
         var matchingItemIds = baseQuery.Select(e => e.Id);
 
-        var years = baseQuery
-            .Where(e => e.ProductionYear != null && e.ProductionYear > 0)
-            .Select(e => e.ProductionYear!.Value)
+        // Both in one read: no index holds them, so this reads every item (4.5 s for 900,000 photos, 2026-12-31).
+        var yearsAndRatings = baseQuery
+            .Where(e => e.ProductionYear > 0 || (e.OfficialRating != null && e.OfficialRating != string.Empty))
+            .Select(e => new { e.ProductionYear, e.OfficialRating })
             .Distinct()
-            .OrderBy(y => y)
-            .ToArray();
-
-        var officialRatings = baseQuery
-            .Where(e => e.OfficialRating != null && e.OfficialRating != string.Empty)
-            .Select(e => e.OfficialRating!)
-            .Distinct()
-            .OrderBy(r => r)
-            .ToArray();
-
-        var tags = context.ItemValuesMap
-            .Join(
-                context.ItemValues,
-                ivm => ivm.ItemValueId,
-                iv => iv.ItemValueId,
-                (ivm, iv) => new { ivm.ItemId, iv.Type, iv.CleanValue, iv.Value })
-            .Where(iv => iv.Type == ItemValueType.Tags)
-            .Where(iv => matchingItemIds.Contains(iv.ItemId))
-            .GroupBy(iv => iv.CleanValue)
-            .Select(g => g.Min(iv => iv.Value))
-            .OrderBy(t => t)
-            .ToArray();
-
-        var genres = context.ItemValuesMap
-            .Join(
-                context.ItemValues,
-                ivm => ivm.ItemValueId,
-                iv => iv.ItemValueId,
-                (ivm, iv) => new { ivm.ItemId, iv.Type, iv.CleanValue, iv.Value })
-            .Where(iv => iv.Type == ItemValueType.Genre)
-            .Where(iv => matchingItemIds.Contains(iv.ItemId))
-            .GroupBy(iv => iv.CleanValue)
-            .Select(g => g.Min(iv => iv.Value))
-            .OrderBy(g => g)
             .ToArray();
 
         return new QueryFiltersLegacy
         {
-            Years = years,
-            OfficialRatings = officialRatings,
-            Tags = tags,
-            Genres = genres
+            Years = yearsAndRatings
+                .Where(e => e.ProductionYear > 0)
+                .Select(e => e.ProductionYear!.Value)
+                .Distinct()
+                .Order()
+                .ToArray(),
+            OfficialRatings = yearsAndRatings
+                .Where(e => !string.IsNullOrEmpty(e.OfficialRating))
+                .Select(e => e.OfficialRating!)
+                .Distinct()
+                .Order(StringComparer.Ordinal)
+                .ToArray(),
+            Tags = GetValuesOfItems(context, ItemValueType.Tags, matchingItemIds),
+            Genres = GetValuesOfItems(context, ItemValueType.Genre, matchingItemIds)
         };
+    }
+
+    /// <summary>
+    /// The values of one type (tags, genres) that at least one of the items has, each once, in order.
+    /// </summary>
+    /// <remarks>
+    /// Starts from the values and looks up their items one by one until one matches. Asking for the values whose item is
+    /// in the list of matching items instead made SQLite build that list first: 22.9 s against 1.0 s for the tags of
+    /// 900,000 photos (2026-12-31). The second "from" with its own "where" is what keeps the order: EF writes it as a
+    /// CROSS JOIN, which SQLite never reorders. With a plain join it may walk the whole library for every value.
+    /// </remarks>
+    private static string[] GetValuesOfItems(JellyfinDbContext context, ItemValueType type, IQueryable<Guid> itemIds)
+    {
+        return context.ItemValues
+            .AsNoTracking()
+            .Where(v => v.Type == type)
+            .Where(v => (
+                from map in context.ItemValuesMap
+                from id in itemIds
+                where map.ItemValueId == v.ItemValueId && map.ItemId == id
+                select id).Any())
+            .GroupBy(v => v.CleanValue)
+            .Select(g => g.Min(v => v.Value)!)
+            .OrderBy(value => value)
+            .ToArray();
     }
 }
