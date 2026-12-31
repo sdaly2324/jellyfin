@@ -96,8 +96,15 @@ namespace MediaBrowser.Controller.Entities
         [JsonIgnore]
         public override bool SupportsInheritedParentImages => true;
 
+        /// <summary>
+        /// Gets a value indicating whether the folder shows how much of it was played.
+        /// </summary>
+        /// <remarks>
+        /// Not in a photo library, as for a <see cref="PhotoAlbum"/>: it means nothing there, and counting it reads every
+        /// photo below the folder, which took 5 seconds per page in a library of 900,000.
+        /// </remarks>
         [JsonIgnore]
-        public override bool SupportsPlayedStatus => true;
+        public override bool SupportsPlayedStatus => !IsPlainFolderInPhotoLibrary();
 
         /// <summary>
         /// Gets a value indicating whether this instance is folder.
@@ -199,6 +206,13 @@ namespace MediaBrowser.Controller.Entities
         }
 
         public static ICollectionManager CollectionManager { get; set; }
+
+        private bool IsPlainFolderInPhotoLibrary()
+        {
+            // The type first: finding the library walks up the parents, which a series or a box set never needs.
+            return GetType() == typeof(Folder)
+                && LibraryManager.GetContentType(this) is CollectionType.homevideos or CollectionType.photos;
+        }
 
         public override bool CanDelete()
         {

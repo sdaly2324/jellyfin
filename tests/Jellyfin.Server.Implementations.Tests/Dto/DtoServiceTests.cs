@@ -276,6 +276,78 @@ public class DtoServiceTests
             Times.Never);
     }
 
+    [Theory]
+    [InlineData(CollectionType.homevideos)]
+    [InlineData(CollectionType.photos)]
+    public void GetBaseItemDtos_FolderInAPhotoLibrary_DoesNotCountWhatWasPlayed(CollectionType libraryType)
+    {
+        var (folder, user, countService) = BuildFolder(libraryType);
+
+        var dto = _dtoService.GetBaseItemDtos([folder], new DtoOptions(false), user, skipVisibilityCheck: true)[0];
+
+        // Neither the count for the whole page, nor the count per folder it would fall back to.
+        _libraryManagerMock.Verify(
+            x => x.GetPlayedAndTotalCountBatch(It.IsAny<IReadOnlyList<Guid>>(), It.IsAny<User>()),
+            Times.Never);
+        countService.Verify(
+            x => x.GetPlayedAndTotalCount(It.IsAny<InternalItemsQuery>(), It.IsAny<Guid>()),
+            Times.Never);
+        Assert.Null(dto.UserData.UnplayedItemCount);
+        Assert.Null(dto.UserData.PlayedPercentage);
+        Assert.False(dto.UserData.Played);
+        // The rest of the user data still arrives.
+        Assert.True(dto.UserData.IsFavorite);
+    }
+
+    [Theory]
+    [InlineData(CollectionType.movies)]
+    [InlineData(CollectionType.tvshows)]
+    [InlineData(CollectionType.musicvideos)]
+    [InlineData(null)]
+    public void GetBaseItemDtos_FolderInAnotherLibrary_KeepsItsUnplayedCount(CollectionType? libraryType)
+    {
+        var (folder, user, _) = BuildFolder(libraryType);
+
+        var dto = _dtoService.GetBaseItemDtos([folder], new DtoOptions(false), user, skipVisibilityCheck: true)[0];
+
+        Assert.Equal(7, dto.UserData.UnplayedItemCount);
+    }
+
+    [Fact]
+    public void GetBaseItemDtos_FolderInAPhotoLibrary_StillSendsTheItemCountWhenAskedForIt()
+    {
+        var (folder, user, _) = BuildFolder(CollectionType.homevideos);
+        var options = new DtoOptions(false) { Fields = [ItemFields.RecursiveItemCount] };
+
+        var dto = _dtoService.GetBaseItemDtos([folder], options, user, skipVisibilityCheck: true)[0];
+
+        Assert.Equal(10, dto.RecursiveItemCount);
+        Assert.Null(dto.UserData.UnplayedItemCount);
+    }
+
+    private (Folder Folder, User User, Mock<IItemCountService> CountService) BuildFolder(CollectionType? libraryType)
+    {
+        var user = new User("user", "auth-provider", "reset-provider");
+        var folder = new Folder { Id = Guid.NewGuid(), Name = "Folder" };
+
+        _libraryManagerMock.Setup(x => x.GetContentType(folder)).Returns(libraryType);
+        _userDataManagerMock
+            .Setup(x => x.GetUserDataBatch(It.IsAny<IReadOnlyList<BaseItem>>(), user))
+            .Returns(new Dictionary<Guid, UserItemData> { [folder.Id] = new UserItemData { Key = "key", IsFavorite = true } });
+        _userDataManagerMock
+            .Setup(x => x.GetResumeUserDataBatch(It.IsAny<IReadOnlyList<BaseItem>>(), user))
+            .Returns(new Dictionary<Guid, VersionResumeData>());
+        _libraryManagerMock
+            .Setup(x => x.GetPlayedAndTotalCountBatch(It.IsAny<IReadOnlyList<Guid>>(), user))
+            .Returns(new Dictionary<Guid, (int Played, int Total)> { [folder.Id] = (3, 10) });
+
+        // A folder missing from the batch counts itself through the static BaseItem.ItemCountService.
+        var countService = new Mock<IItemCountService>();
+        BaseItem.ItemCountService = countService.Object;
+
+        return (folder, user, countService);
+    }
+
     private static CollectionFolder BuildLibrary(CollectionType? collectionType)
     {
         return new CollectionFolder
