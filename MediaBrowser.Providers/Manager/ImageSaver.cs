@@ -133,8 +133,8 @@ namespace MediaBrowser.Providers.Manager
                 retryPaths = GetSavePaths(item, type, imageIndex, mimeType, false);
             }
 
-            // If there are more than one output paths, the stream will need to be seekable
-            if (paths.Length > 1 && !source.CanSeek)
+            // If the image may be written more than once (several output paths, or a retry), the stream will need to be seekable
+            if ((paths.Length > 1 || retryPaths.Length > 0) && !source.CanSeek)
             {
                 var memoryStream = new MemoryStream();
                 await using (source.ConfigureAwait(false))
@@ -155,11 +155,6 @@ namespace MediaBrowser.Providers.Manager
             {
                 for (int i = 0; i < paths.Length; i++)
                 {
-                    if (i != 0)
-                    {
-                        source.Position = 0;
-                    }
-
                     string retryPath = null;
                     if (paths.Length == retryPaths.Length)
                     {
@@ -268,7 +263,8 @@ namespace MediaBrowser.Providers.Manager
         }
 
         /// <summary>
-        /// Saves the image to location.
+        /// Saves the image to location. An image already there is only replaced once the new one is complete:
+        /// a cancelled or failed save leaves it as it was.
         /// </summary>
         /// <param name="source">The source.</param>
         /// <param name="path">The path.</param>
@@ -280,27 +276,29 @@ namespace MediaBrowser.Providers.Manager
 
             var parentFolder = Path.GetDirectoryName(path);
 
+            // In the same folder, so that the move is a rename. Not named after the image: a long name could pass the
+            // file system's limit. The library monitor ignores it with the rest of the folder, reported below.
+            var temporaryPath = Path.Combine(parentFolder, Guid.NewGuid().ToString("N", CultureInfo.InvariantCulture) + ".tmp");
+
             try
             {
                 _libraryMonitor.ReportFileSystemChangeBeginning(path);
                 _libraryMonitor.ReportFileSystemChangeBeginning(parentFolder);
 
-                Directory.CreateDirectory(Path.GetDirectoryName(path));
+                Directory.CreateDirectory(parentFolder);
 
-                _fileSystem.SetAttributes(path, false, false);
-
-                var fileStreamOptions = AsyncFile.WriteOptions;
-                fileStreamOptions.Mode = FileMode.Create;
-                fileStreamOptions.Options = FileOptions.WriteThrough;
-                if (source.CanSeek)
+                try
                 {
-                    fileStreamOptions.PreallocationSize = source.Length;
+                    await WriteFile(source, temporaryPath, cancellationToken).ConfigureAwait(false);
+
+                    // A read-only file can't be replaced.
+                    _fileSystem.SetAttributes(path, false, false);
+                    File.Move(temporaryPath, path, true);
                 }
-
-                var fs = new FileStream(path, fileStreamOptions);
-                await using (fs.ConfigureAwait(false))
+                catch
                 {
-                    await source.CopyToAsync(fs, cancellationToken).ConfigureAwait(false);
+                    DeleteTemporaryFile(temporaryPath);
+                    throw;
                 }
 
                 if (_config.Configuration.SaveMetadataHidden)
@@ -312,6 +310,38 @@ namespace MediaBrowser.Providers.Manager
             {
                 _libraryMonitor.ReportFileSystemChangeComplete(path, false);
                 _libraryMonitor.ReportFileSystemChangeComplete(parentFolder, false);
+            }
+        }
+
+        private static async Task WriteFile(Stream source, string path, CancellationToken cancellationToken)
+        {
+            var fileStreamOptions = AsyncFile.WriteOptions;
+            fileStreamOptions.Mode = FileMode.CreateNew;
+            fileStreamOptions.Options = FileOptions.WriteThrough;
+            if (source.CanSeek)
+            {
+                // An earlier path, or a failed try, may have read some or all of it.
+                source.Position = 0;
+                fileStreamOptions.PreallocationSize = source.Length;
+            }
+
+            var fs = new FileStream(path, fileStreamOptions);
+            await using (fs.ConfigureAwait(false))
+            {
+                await source.CopyToAsync(fs, cancellationToken).ConfigureAwait(false);
+            }
+        }
+
+        private void DeleteTemporaryFile(string path)
+        {
+            try
+            {
+                File.Delete(path);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // The save's own failure is the one to report.
+                _logger.LogError(ex, "Error deleting temporary file {Path}", path);
             }
         }
 
